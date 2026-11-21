@@ -1,7 +1,8 @@
 """MeteorologyExpertAgent - 专家层 气象分析（ACIS 2.0：内置反事实要求）"""
 from __future__ import annotations
-from acis.core.types import AgentOutput, RequestContext
+
 from acis.agents.weather import get_weather_alerts, get_weather_for_irrigation
+from acis.core.types import AgentOutput, RequestContext
 
 # ACIS 2.0 反事实要求
 COUNTERFACTUAL_REQUIREMENT = (
@@ -22,9 +23,11 @@ class MeteorologyExpertAgent:
         active_alerts = [a for a in alerts if a.get("type") != "无预警"]
         recommendations = []
         reason = advice.get("reason")
-        if reason: recommendations.append(reason)
+        if reason:
+            recommendations.append(reason)
         rt = advice.get("recommended_time")
-        if rt: recommendations.append(f"建议作业时间：{rt}")
+        if rt:
+            recommendations.append(f"建议作业时间：{rt}")
         if should_irrigate:
             counterfactual = {
                 "alternative": "暂缓灌溉并择机补灌",

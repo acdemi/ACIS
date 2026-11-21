@@ -6,8 +6,8 @@ L2: 规则引擎（LSTM-Autoencoder 占位，待后续接入）
 依赖缺失时模块仍可导入与运行（降级为启发式），仅当对应库已安装才启用真模型。
 """
 
-import random
 import math
+import random
 import time
 from datetime import datetime, timedelta
 
@@ -27,9 +27,11 @@ def _n(v, pct=0.02):
     return v * (1 + random.uniform(-pct, pct))
 
 def _gen(gh_id, ts=None):
-    if ts is None: ts = datetime.now()
+    if ts is None:
+        ts = datetime.now()
     gh = GREENHOUSES.get(gh_id, {})
-    if not gh: return {}
+    if not gh:
+        return {}
     a = ANOMALIES.get(gh_id, {})
     tod = _tod(ts.hour)
     at = _n(gh["base_temp"] + tod["temp"] + a.get("temp_offset", 0), 0.03)
@@ -109,8 +111,9 @@ def _get_chronos():
     _CHRONOS_TRIED = True
     try:
         import os
-        import torch
+
         import huggingface_hub.constants as _hfc
+        import torch
         from chronos import ChronosPipeline
         # 强制离线：命中本地缓存即秒载；HF 不可达时不会挂起在 etag 检查上。
         # 注意 env 在 huggingface_hub 已导入后设置不生效，必须直接改 constants。
@@ -150,8 +153,8 @@ def _chronos_available():
         return False
     # import 成功不代表权重已下载；确认本地缓存含模型权重文件
     try:
-        import os
         import glob
+        import os
         base = os.path.expanduser(
             "~/.cache/huggingface/hub/models--amazon--chronos-t5-small/snapshots")
         for snap in glob.glob(os.path.join(base, "*")):
@@ -342,11 +345,15 @@ class Layer3:
             vals = [p["readings"].get(s, 0.0) for p in hist[-12:]]
             if not vals:
                 continue
-            n = len(vals); xm = (n - 1) / 2; ym = sum(vals) / n
+            n = len(vals)
+            xm = (n - 1) / 2
+            ym = sum(vals) / n
             slope = sum((i - xm) * (v - ym) for i, v in enumerate(vals)) / max(sum((i - xm) ** 2 for i in range(n)), 0.001)
-            pred = ym + slope * (n - xm); act = rd.get(s, pred)
+            pred = ym + slope * (n - xm)
+            act = rd.get(s, pred)
             dev = abs(act - pred) / max(abs(pred), 0.001)
-            preds[s] = round(pred, 2); devs[s] = round(dev, 4)
+            preds[s] = round(pred, 2)
+            devs[s] = round(dev, 4)
         return preds, devs, "linear_regression_fallback"
 
     def _chronos_forecast(self, rd, hist, pipe):
@@ -362,7 +369,8 @@ class Layer3:
             pred = float(np.median(fa[i, :, 0]))
             act = rd.get(s, pred)
             dev = abs(act - pred) / max(abs(pred), 0.001)
-            preds[s] = round(pred, 2); devs[s] = round(dev, 4)
+            preds[s] = round(pred, 2)
+            devs[s] = round(dev, 4)
         return preds, devs, "chronos-t5-small"
 
     def detect(self, rd, hist):
@@ -386,15 +394,24 @@ class Layer3:
 
 
 class Detector:
-    def __init__(self): self.l1, self.l2, self.l3 = Layer1(), Layer2(), Layer3()
+    def __init__(self):
+        self.l1, self.l2, self.l3 = Layer1(), Layer2(), Layer3()
+
     def detect(self, gh_id):
-        cur = _gen(gh_id); hist = _hist(gh_id, 24); rd = cur["readings"]
-        r1 = self.l1.detect(rd, gh_id); r2 = self.l2.detect(rd, hist, gh_id); r3 = self.l3.detect(rd, hist)
+        cur = _gen(gh_id)
+        hist = _hist(gh_id, 24)
+        rd = cur["readings"]
+        r1 = self.l1.detect(rd, gh_id)
+        r2 = self.l2.detect(rd, hist, gh_id)
+        r3 = self.l3.detect(rd, hist)
         combined = r1["score"]*0.3 + r2["score"]*0.4 + r3["score"]*0.3
         types = []
-        if r1["anomalous"]: types.extend([a["sensor"] for a in r1.get("anomalies",[])])
-        if r2["anomalous"]: types.append("pattern_violation")
-        if r3["anomalous"]: types.append("trend_anomaly")
+        if r1["anomalous"]:
+            types.extend([a["sensor"] for a in r1.get("anomalies",[])])
+        if r2["anomalous"]:
+            types.append("pattern_violation")
+        if r3["anomalous"]:
+            types.append("trend_anomaly")
         return {"greenhouse_id": gh_id, "greenhouse_name": GREENHOUSES[gh_id]["name"],
                 "timestamp": cur["timestamp"], "current_readings": rd,
                 "detection_result": {"combined_score": round(combined,3),
@@ -407,21 +424,24 @@ class Detector:
 _det = Detector()
 
 def check_anomaly(greenhouse_id):
-    if greenhouse_id not in GREENHOUSES: return {"error": f"unknown: {greenhouse_id}"}
+    if greenhouse_id not in GREENHOUSES:
+        return {"error": f"unknown: {greenhouse_id}"}
     return _det.detect(greenhouse_id)
 
 def check_all_anomalies():
     return [_det.detect(g) for g in GREENHOUSES]
 
 def get_current_reading(greenhouse_id):
-    if greenhouse_id not in GREENHOUSES: return {"error": f"unknown: {greenhouse_id}"}
+    if greenhouse_id not in GREENHOUSES:
+        return {"error": f"unknown: {greenhouse_id}"}
     return _gen(greenhouse_id)
 
 def inject_anomaly(greenhouse_id, anomaly_type, severity=1.0):
     global ANOMALIES
     amap = {"high_temp": {"temp_offset": 8.0*severity}, "low_humidity": {"humidity_offset": -20.0*severity},
             "pest_risk": {"humidity_offset": 15.0*severity, "temp_offset": 3.0*severity}}
-    if anomaly_type not in amap: return {"error": f"unknown: {anomaly_type}"}
+    if anomaly_type not in amap:
+        return {"error": f"unknown: {anomaly_type}"}
     ANOMALIES[greenhouse_id] = amap[anomaly_type]
     return {"status": "ok", "injected": anomaly_type}
 

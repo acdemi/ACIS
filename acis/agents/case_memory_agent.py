@@ -4,6 +4,7 @@
 无确认案例时回退到内置模式匹配。
 """
 from __future__ import annotations
+
 from acis.core.types import AgentOutput, RequestContext
 
 

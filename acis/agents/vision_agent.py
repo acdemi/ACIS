@@ -1,7 +1,10 @@
 """VisionAgent — 视觉感知层"""
 from __future__ import annotations
+
 import os
+
 from acis.core.types import AgentOutput, RequestContext
+
 
 class VisionAgent:
     name = "视觉Agent"

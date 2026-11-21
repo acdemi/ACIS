@@ -4,6 +4,7 @@
 给 Judge。与 RAG、KG 并列于记忆层节点。无有效案例时返回低置信度空结果，不干扰主流程。
 """
 from __future__ import annotations
+
 from acis.core.types import AgentOutput, RequestContext
 from acis.knowledge.storage.repository import search_outcome_cases
 

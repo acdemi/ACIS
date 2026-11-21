@@ -1,6 +1,12 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import type { DiagnosisResult, DiagnosisReport } from "../api";
+import type {
+  CandidateDiagnosis,
+  CriticRuntime,
+  DebateResult,
+  DiagnosisReport,
+  DiagnosisResult,
+} from "../api";
 import type { DemoCase } from "../demoCases";
 
 const props = defineProps<{
@@ -20,11 +26,21 @@ const stages = computed(() => {
   const events = props.result.trace?.events ?? [];
   const definitions = [
     { key: "request", title: "输入校验" },
+    { key: "perception", title: "感知采集" },
     { key: "memory", title: "知识检索" },
     { key: "experts", title: "Agent 分析" },
-    { key: "judge", title: "Judge 评估" },
+    { key: "debate", title: "交叉辩论" },
+    { key: "critic", title: "冲突反驳" },
+    { key: "judge", title: "Judge 裁决" },
+    { key: "planner", title: "计划生成" },
+    { key: "tool_router", title: "工具路由" },
+    { key: "metrics", title: "指标汇总" },
   ];
-  const entries = definitions.map((stage) => {
+  const known = new Set(definitions.map((stage) => stage.key));
+  const extras = [...new Set(events.map((event) => event.stage))]
+    .filter((stage) => stage && !known.has(stage))
+    .map((stage) => ({ key: stage, title: stage }));
+  const entries = [...definitions, ...extras].map((stage) => {
     const matched = events.filter((event) => event.stage === stage.key);
     const failed = matched.some((event) => {
       const payload = event.payload ?? {};
@@ -36,6 +52,15 @@ const stages = computed(() => {
   return entries;
 });
 
+const candidates = computed<CandidateDiagnosis[]>(() => props.result.report.candidates ?? []);
+const debate = computed<DebateResult | null>(() => props.result.debate ?? null);
+const critic = computed<CriticRuntime | null>(
+  () => debate.value?.critic ?? props.result.report.critic_runtime ?? null,
+);
+const kg = computed(() => props.result.report.knowledge_sources?.kg);
+const kgDiseases = computed<string[]>(() => kg.value?.diseases ?? []);
+const kgTriples = computed<Array<Record<string, unknown>>>(() => kg.value?.triples ?? []);
+
 function confidenceLabel(score: number): string {
   return `${Math.round(score * 100)}%`;
 }
@@ -46,6 +71,18 @@ function riskLabel(value?: string): string {
 
 function formatSource(source: { title?: string; source?: string; id?: string }): string {
   return source.title || source.source || source.id || "未命名来源";
+}
+
+function matchScore(value?: number): string {
+  return typeof value === "number" ? value.toFixed(1) : "未评分";
+}
+
+function weight(value?: number): string {
+  return typeof value === "number" ? `${Math.round(value * 100)}%` : "未提供";
+}
+
+function tripleText(triple: Record<string, unknown>): string {
+  return `(${String(triple.subject ?? "?")}) —[${String(triple.relation ?? "?")}]→ (${String(triple.object ?? "?")})`;
 }
 
 function reportValue(report: DiagnosisReport): string {
@@ -71,13 +108,31 @@ function reportValue(report: DiagnosisReport): string {
       </article>
 
       <article class="panel report-card">
-        <div class="card-heading"><span class="card-index">B</span><div><h3>知识来源</h3><p>只显示本次实际返回的检索信息</p></div></div>
-        <div class="source-status-row"><span>RAG</span><strong>{{ result.report.knowledge_sources?.rag_status || '报告未提供状态' }}</strong><span class="source-backend">KG · {{ result.report.knowledge_sources?.kg?.backend || '未提供' }}</span></div>
-        <div v-if="result.report.knowledge_sources?.rag?.length" class="source-list"><article v-for="(source, index) in result.report.knowledge_sources.rag" :key="source.id || `${source.title}-${index}`" class="source-item"><span class="source-number">{{ String(index + 1).padStart(2, '0') }}</span><div><strong>{{ formatSource(source) }}</strong><p>{{ source.text || source.content || '本次检索未提供片段正文。' }}</p><small>{{ source.backend || 'backend 未提供' }}<span v-if="typeof source.score === 'number'"> · score {{ source.score.toFixed(3) }}</span></small></div></article></div><p v-else class="empty-inline">本次报告没有返回 RAG 来源；不以静态知识样例代替检索结果。</p>
+        <div class="card-heading"><span class="card-index">B</span><div><h3>候选病害与鉴别</h3><p>症状匹配得分与候选排序</p></div></div>
+        <div v-if="candidates.length" class="candidate-list"><article v-for="(candidate, index) in candidates" :key="`${candidate.name}-${index}`" class="candidate-item"><div class="candidate-heading"><span class="candidate-rank">{{ String(index + 1).padStart(2, '0') }}</span><strong>{{ candidate.name || '未命名候选' }}</strong><span class="candidate-score">匹配分 {{ matchScore(candidate.match_score) }}</span></div><div v-if="candidate.matched_symptoms?.length" class="symptom-tags"><span v-for="symptom in candidate.matched_symptoms" :key="symptom">{{ symptom }}</span></div></article></div><p v-else class="empty-inline">本次报告未返回候选病害；不以静态知识样例代替诊断结果。</p>
+        <div v-if="result.report.reasoning_trace || result.reasoning_trace" class="reasoning-box"><strong>裁决推理</strong><p>{{ result.report.reasoning_trace || result.reasoning_trace }}</p></div>
       </article>
 
       <article class="panel report-card">
-        <div class="card-heading"><span class="card-index">C</span><div><h3>建议与风险</h3><p>结合证据审慎使用</p></div></div>
+        <div class="card-heading"><span class="card-index">C</span><div><h3>多智能体博弈</h3><p>专家共识、冲突与 Critic 反驳</p></div></div>
+        <div class="debate-block"><strong>共识</strong><ul v-if="debate?.consensus?.length"><li v-for="item in debate.consensus" :key="item">{{ item }}</li></ul><p v-else class="empty-inline">本次未记录专家共识。</p></div>
+        <div v-if="debate?.conflicts?.length" class="debate-block conflicts"><strong>冲突</strong><ul><li v-for="item in debate.conflicts" :key="item">{{ item }}</li></ul></div>
+        <div v-if="debate?.missing_evidence?.length" class="debate-block missing"><strong>缺失证据</strong><ul><li v-for="item in debate.missing_evidence" :key="item">{{ item }}</li></ul></div>
+        <div v-if="critic?.triggered" class="critic-box"><strong>Critic 反驳{{ critic.mode ? `（${critic.mode} 模式` : '（' }}{{ critic.rounds != null ? ` · ${critic.rounds} 轮）` : '）' }}</strong><p v-if="critic.winner">胜方：{{ critic.winner }}</p><p v-if="critic.loser">败方：{{ critic.loser }}</p><p v-if="critic.resolution">裁定：{{ critic.resolution }}</p><ul v-if="critic.down_weighted?.length" class="downweight-list"><li v-for="(item, index) in critic.down_weighted" :key="`${item.agent}-${index}`">{{ item.agent || 'Agent' }}：{{ weight(item.from) }} → {{ weight(item.to) }}</li></ul><p v-if="critic.escalate" class="critic-escalate">⚠ 仍需人工复核（escalate）</p></div>
+        <p v-else class="empty-inline">Critic：无冲突，未触发反驳轮次。</p>
+      </article>
+
+      <article class="panel report-card">
+        <div class="card-heading"><span class="card-index">D</span><div><h3>知识来源</h3><p>只显示本次实际返回的检索信息</p></div></div>
+        <div class="source-status-row"><span>RAG</span><strong>{{ result.report.knowledge_sources?.rag_status || '报告未提供状态' }}</strong><span class="source-backend">KG · {{ kg?.backend || '未提供' }}</span></div>
+        <div v-if="result.report.knowledge_sources?.rag?.length" class="source-list"><article v-for="(source, index) in result.report.knowledge_sources.rag" :key="source.id || `${source.title}-${index}`" class="source-item"><span class="source-number">{{ String(index + 1).padStart(2, '0') }}</span><div><strong>{{ formatSource(source) }}</strong><p>{{ source.text || source.content || '本次检索未提供片段正文。' }}</p><small>{{ source.backend || 'backend 未提供' }}<span v-if="typeof source.score === 'number'"> · score {{ source.score.toFixed(3) }}</span></small></div></article></div><p v-else class="empty-inline">本次报告没有返回 RAG 来源；不以静态知识样例代替检索结果。</p>
+        <div v-if="kgDiseases.length" class="kg-block"><strong>KG 参照病害</strong><div class="symptom-tags"><span v-for="disease in kgDiseases" :key="disease">{{ disease }}</span></div></div>
+        <details v-if="kgTriples.length" class="kg-triples"><summary>展开 KG 三元组（{{ kgTriples.length }} 条）</summary><ul><li v-for="(triple, index) in kgTriples" :key="index">{{ tripleText(triple) }}</li></ul></details>
+        <p v-if="kg?.error" class="empty-inline">KG 降级原因：{{ kg.error }}</p>
+      </article>
+
+      <article class="panel report-card">
+        <div class="card-heading"><span class="card-index">E</span><div><h3>建议与风险</h3><p>结合证据审慎使用</p></div></div>
         <ol v-if="result.action_plan?.length" class="action-list"><li v-for="(item, index) in result.action_plan" :key="`${index}-${item}`"><span>{{ String(index + 1).padStart(2, '0') }}</span>{{ item }}</li></ol><p v-else class="empty-inline">当前结果未提供建议措施。</p>
         <div v-if="result.report.follow_up_questions?.length" class="follow-up-box"><strong>建议补充信息</strong><ul><li v-for="question in result.report.follow_up_questions" :key="question">{{ question }}</li></ul></div>
         <div v-if="result.report.environment" class="environment-row"><strong>环境记录</strong><details><summary>查看本次提交内容</summary><pre>{{ JSON.stringify(result.report.environment, null, 2) }}</pre></details></div>
@@ -85,7 +140,7 @@ function reportValue(report: DiagnosisReport): string {
       </article>
 
       <article class="panel report-card trace-card">
-        <div class="card-heading trace-heading"><span class="card-index">D</span><div><h3>执行 Trace</h3><p>阶段状态来源于本次响应记录</p></div><span class="trace-id">{{ result.trace_id || result.report.request_id || 'Trace ID 未提供' }}</span></div>
+        <div class="card-heading trace-heading"><span class="card-index">F</span><div><h3>执行 Trace</h3><p>阶段状态来源于本次响应记录</p></div><span class="trace-id">{{ result.trace_id || result.report.request_id || 'Trace ID 未提供' }}</span></div>
         <div class="trace-timeline"><div v-for="(stage, index) in stages" :key="stage.key" class="trace-step" :class="{ missing: !stage.count, failed: stage.failed }"><span class="trace-step-index">{{ String(index + 1).padStart(2, '0') }}</span><span class="trace-step-name">{{ stage.title }}</span><span class="trace-step-status">{{ stage.failed ? '检测到异常' : stage.count ? `已记录 · ${stage.count}` : '未提供记录' }}</span></div></div>
         <details v-if="result.trace" class="raw-trace"><summary>展开完整 Trace JSON</summary><pre>{{ JSON.stringify(result.trace, null, 2) }}</pre></details><p v-else class="empty-inline">API 响应未包含 Trace；页面不会补造执行阶段。</p>
       </article>

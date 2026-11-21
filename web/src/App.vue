@@ -10,6 +10,7 @@ import {
   getHealth,
   runDiagnosis as requestDiagnosis,
   sendFeedback,
+  sendOutcome,
   uploadImage,
   type ApiHealth,
   type DecisionDetail,
@@ -20,9 +21,13 @@ import { demoCases, type DemoCase } from "./demoCases";
 
 type ViewName = "diagnose" | "history";
 
+const REMEMBER_KEY_STORAGE = "acis.apiKey";
+const REMEMBER_FLAG_STORAGE = "acis.rememberKey";
+
 const currentView = ref<ViewName>("diagnose");
 const apiKeyDraft = ref("");
 const apiKey = ref("");
+const rememberKey = ref(false);
 const apiHealth = ref<ApiHealth | null>(null);
 const healthState = ref<"checking" | "ready" | "error">("checking");
 const healthMessage = ref("正在检查 API 状态");
@@ -55,6 +60,43 @@ function errorMessage(error: unknown): string {
     : "发生意外错误，请稍后重试或检查服务日志。";
 }
 
+function readSession(key: string): string {
+  try {
+    return window.sessionStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeSession(key: string, value: string): void {
+  try {
+    if (value) window.sessionStorage.setItem(key, value);
+    else window.sessionStorage.removeItem(key);
+  } catch {
+    // Session storage may be unavailable (private mode); the page still works.
+  }
+}
+
+function persistSessionKey(): void {
+  if (rememberKey.value && apiKey.value) {
+    writeSession(REMEMBER_KEY_STORAGE, apiKey.value);
+    writeSession(REMEMBER_FLAG_STORAGE, "1");
+  } else {
+    writeSession(REMEMBER_KEY_STORAGE, "");
+    writeSession(REMEMBER_FLAG_STORAGE, "");
+  }
+}
+
+function rememberPreferenceChanged(): void {
+  persistSessionKey();
+}
+
+function clearApiKey(): void {
+  apiKey.value = "";
+  apiKeyDraft.value = "";
+  writeSession(REMEMBER_KEY_STORAGE, "");
+}
+
 async function refreshHealth(): Promise<void> {
   healthState.value = "checking";
   healthMessage.value = "正在检查 API 状态";
@@ -79,7 +121,7 @@ async function loadHistory(): Promise<void> {
     history.value = await getDecisions(apiKey.value);
   } catch (error) {
     historyError.value = errorMessage(error);
-    if (error instanceof ApiError && error.status === 401) apiKey.value = "";
+    if (error instanceof ApiError && error.status === 401) clearApiKey();
   } finally {
     isLoadingHistory.value = false;
   }
@@ -100,7 +142,10 @@ async function connectApi(): Promise<void> {
     history.value = await getDecisions(candidate);
     apiKey.value = candidate;
     apiKeyDraft.value = "";
-    connectionMessage.value = "连接成功。密钥仅保存在当前页面内存中，刷新后需重新输入。";
+    persistSessionKey();
+    connectionMessage.value = rememberKey.value
+      ? "连接成功。密钥已保存在当前标签页，刷新后自动恢复。"
+      : "连接成功。密钥仅保存在当前页面内存中，刷新后需重新输入。";
   } catch (error) {
     apiKey.value = "";
     connectionError.value = errorMessage(error);
@@ -162,7 +207,7 @@ async function stageDiagnosisImage(file: File): Promise<void> {
     uploadedImage.value = { name: file.name, path: stagedImage.image_path };
   } catch (error) {
     imageUploadError.value = errorMessage(error);
-    if (error instanceof ApiError && error.status === 401) apiKey.value = "";
+    if (error instanceof ApiError && error.status === 401) clearApiKey();
   } finally {
     isUploadingImage.value = false;
   }
@@ -224,13 +269,31 @@ async function openDecision(item: DecisionSummary): Promise<void> {
   }
 }
 
-async function markFeedback(feedback: "correct" | "incorrect" | "partial"): Promise<void> {
+async function markFeedback(
+  feedback: "correct" | "incorrect" | "partial",
+  note = "",
+): Promise<void> {
   if (!apiKey.value || !detail.value) return;
   feedbackMessage.value = "";
   try {
-    detail.value = await sendFeedback(apiKey.value, detail.value.id, feedback);
+    detail.value = await sendFeedback(apiKey.value, detail.value.id, feedback, note);
     await loadHistory();
     feedbackMessage.value = "人工复核已保存。";
+  } catch (error) {
+    historyError.value = errorMessage(error);
+  }
+}
+
+async function markOutcome(
+  outcome: "有效" | "部分有效" | "无效",
+  note = "",
+): Promise<void> {
+  if (!apiKey.value || !detail.value) return;
+  feedbackMessage.value = "";
+  try {
+    detail.value = await sendOutcome(apiKey.value, detail.value.id, outcome, note);
+    await loadHistory();
+    feedbackMessage.value = "处置效果已保存，将用于经验回放。";
   } catch (error) {
     historyError.value = errorMessage(error);
   }
@@ -256,6 +319,13 @@ function changeDemo(id: string): void {
 }
 
 onMounted(() => {
+  const storedFlag = readSession(REMEMBER_FLAG_STORAGE) === "1";
+  const storedKey = readSession(REMEMBER_KEY_STORAGE);
+  if (storedFlag && storedKey.length >= 32) {
+    rememberKey.value = true;
+    apiKey.value = storedKey;
+    void loadHistory();
+  }
   void refreshHealth();
 });
 </script>
@@ -278,15 +348,16 @@ onMounted(() => {
       </section>
 
       <section class="sidebar-card credential-card">
-        <div class="credential-heading"><span>⌑</span><div><strong>配置 API Key</strong><small>密钥仅保留在当前页面内存</small></div></div>
+        <div class="credential-heading"><span>⌑</span><div><strong>配置 API Key</strong><small>可选在当前标签页记住连接</small></div></div>
         <form @submit.prevent="connectApi">
           <label class="sr-only" for="api-key">本地 ACIS API Key</label>
           <input id="api-key" v-model="apiKeyDraft" type="password" autocomplete="off" placeholder="输入本地 API Key" :disabled="isConnecting" />
+          <label class="credential-remember"><input v-model="rememberKey" type="checkbox" @change="rememberPreferenceChanged" /><span>当前标签页记住（sessionStorage）</span></label>
           <button type="submit" :disabled="isConnecting">{{ isConnecting ? '连接中…' : apiKey ? '重新连接' : '连接服务' }}</button>
         </form>
         <p v-if="connectionError" class="credential-error" role="alert">{{ connectionError }}</p>
         <p v-else-if="connectionMessage" class="credential-success" role="status">{{ connectionMessage }}</p>
-        <p v-else class="credential-hint">至少 32 个 ASCII 字符；刷新页面后需重新输入。</p>
+        <p v-else class="credential-hint">至少 32 个 ASCII 字符；勾选后刷新页面自动恢复，关闭标签页即清除。</p>
       </section>
 
       <div class="sidebar-footer"><span>FIELD NOTES · TRACEABLE DECISIONS</span><b>ACIS v1.0</b></div>
@@ -312,7 +383,7 @@ onMounted(() => {
       </template>
 
       <template v-else>
-        <HistoryPanel :api-key-ready="Boolean(apiKey)" :items="history" :detail="detail" :loading="isLoadingHistory" :error="historyError" :feedback-message="feedbackMessage" @select="openDecision" @feedback="markFeedback" @new-diagnosis="startNewDiagnosis" />
+        <HistoryPanel :api-key-ready="Boolean(apiKey)" :items="history" :detail="detail" :loading="isLoadingHistory" :error="historyError" :feedback-message="feedbackMessage" @select="openDecision" @feedback="markFeedback" @outcome="markOutcome" @new-diagnosis="startNewDiagnosis" />
       </template>
 
       <footer class="main-footer"><span>ACIS · 农业认知智能系统</span><span>AI 决策辅助 · 证据可追溯 · 结果需人工审慎复核</span></footer>

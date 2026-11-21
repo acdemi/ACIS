@@ -1,6 +1,8 @@
 """DebateEngine — 冲突检测与共识生成"""
 from __future__ import annotations
-from acis.core.types import AgentOutput, RequestContext, DebateResult
+
+from acis.core.types import AgentOutput, DebateResult, RequestContext
+
 
 class DebateEngine:
     DISEASE_CLAIM_PREFIX = "病理判断首选："
@@ -10,10 +12,13 @@ class DebateEngine:
     @staticmethod
     def _sensor_humidity(outputs: list[AgentOutput]) -> float | None:
         sensor = next((o for o in outputs if o.agent == "传感器Agent"), None)
-        if sensor is None: return None
+        if sensor is None:
+            return None
         v = sensor.evidence.get("reading", {}).get("readings", {}).get("air_humidity")
-        try: return float(v) if v is not None else None
-        except Exception: return None
+        try:
+            return float(v) if v is not None else None
+        except Exception:
+            return None
 
     def run(self, outputs: list[AgentOutput], context: RequestContext | None = None, multi_round: bool = False, history: list[DebateResult] | None = None) -> DebateResult:
         consensus, conflicts, missing_evidence = [], [], []
@@ -63,8 +68,11 @@ class DebateEngine:
 
         max_wc = max((len(o.warnings) for o in outputs), default=0)
         max_cw = any(o.confidence >= 0.65 and o.warnings for o in outputs)
-        if conflicts or max_wc >= 2: risk_level = "high"
-        elif max_cw: risk_level = "medium"
-        else: risk_level = "low"
+        if conflicts or max_wc >= 2:
+            risk_level = "high"
+        elif max_cw:
+            risk_level = "medium"
+        else:
+            risk_level = "low"
 
         return DebateResult(consensus=consensus, conflicts=conflicts, missing_evidence=missing_evidence, risk_level=risk_level)

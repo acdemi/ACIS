@@ -8,16 +8,11 @@ from __future__ import annotations
 
 import argparse
 import os
-import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-os.environ.setdefault("AGRI_AI_DB_PATH", str(ROOT / "data" / "eval.db"))
-
 from acis.core.orchestrator import AgentOrchestrator, DecisionOutput
+
+ROOT = Path(__file__).resolve().parents[3]
 
 
 SCENARIOS = [
@@ -62,6 +57,7 @@ def run_suite(use_langgraph: bool, use_llm_judge: bool = False) -> None:
 
 
 def main() -> None:
+    os.environ.setdefault("AGRI_AI_DB_PATH", str(ROOT / "data" / "eval.db"))
     parser = argparse.ArgumentParser(description="Agri AI orchestrator smoke evaluation")
     parser.add_argument(
         "--with-deepseek",

@@ -36,16 +36,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import sys
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-
-ROOT = Path(__file__).resolve().parents[4]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
 
 from acis.core.decision import decision_correctness, is_abstention
 from acis.core.decision import validate_confidence as _shared_validate_confidence
@@ -56,6 +51,8 @@ from acis.evaluation.openmetaphysics.evaluation.challenge_scorer import (
     calc_confidence_calibration,
     calc_factor_scores,
 )
+
+ROOT = Path(__file__).resolve().parents[4]
 
 DEFAULT_RAW_DIR = ROOT / "data" / "evaluation" / "challenge_raw"
 DEFAULT_REPORT_PATH = ROOT / "reports" / "phase4_evaluation_pilot.md"

@@ -27,6 +27,7 @@
 .history-item-top time { overflow: hidden; color: #9aa39b; font: 6px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 .history-query, .history-decision { overflow: hidden; color: #7e897f; font-size: 7px; line-height: 1.5; text-overflow: ellipsis; white-space: nowrap; }
 .history-decision { color: #4c634d; }
+.history-outcome { color: #6c815a; font: 7px var(--mono); }
 .history-item-confidence { padding-top: 3px; color: #738767; font: 8px var(--mono); text-align: right; }
 .history-footnote { margin: 0; padding: 9px 12px; color: #9aa39c; font-size: 7px; }
 .history-detail-panel { padding: 19px; }
@@ -47,9 +48,16 @@
 .history-detail-empty p { margin: 5px 0 0; font-size: 8px; }
 .feedback-area { margin-top: 17px; padding-top: 13px; border-top: 1px solid #e9ede7; }
 .feedback-area > p { margin: -3px 0 9px; color: #8b968e; font-size: 8px; }
+.feedback-note { display: grid; gap: 5px; margin-bottom: 9px; color: #6d7a6f; font-size: 8px; }
+.feedback-note textarea { width: 100%; padding: 7px 8px; border: 1px solid #e0e6dc; border-radius: 5px; color: #405247; background: #fbfcfa; font: inherit; font-size: 8px; line-height: 1.6; resize: vertical; }
+.feedback-note textarea:focus { border-color: #9ab47d; outline: 0; box-shadow: 0 0 0 3px rgba(154, 180, 125, .12); }
+.feedback-subtitle { margin: 13px 0 7px; color: #5c6c5e; font-size: 8px; font-weight: 600; }
+.outcome-badge { margin-left: 6px; padding: 2px 5px; border-radius: 4px; color: #6b8157; background: #eef3e6; font: 7px var(--mono); font-weight: 400; }
 .feedback-buttons { display: flex; gap: 6px; }
 .feedback-buttons button { min-height: 29px; padding: 0 9px; border: 1px solid #dce3d8; border-radius: 5px; color: #586b59; background: #fff; font-size: 8px; }
 .feedback-buttons button:hover { border-color: #a9bd91; background: #f7f9f2; }
+.feedback-buttons button.active { border-color: #7f9c68; color: #f4f7ee; background: #688c61; }
+.outcome-buttons button.active { border-color: #8b7b45; background: #a08c50; }
 .feedback-area .credential-success { display: block; margin-top: 8px; color: #5d8150; }
 
 @media (max-width: 920px) {

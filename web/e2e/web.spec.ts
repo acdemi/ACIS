@@ -187,14 +187,25 @@ test("uploads an image and runs fixture-mode maize diagnosis through the real AP
   await expect(page.locator(".fixture-badge")).toHaveText("DEMO / FIXTURE MODE");
   await expect(page.locator(".trace-card")).toContainText("执行 Trace");
   await expect(page.locator(".report-card").filter({ hasText: "知识来源" })).toBeVisible();
+  await expect(page.locator(".evidence-list")).toBeVisible();
+  await expect(page.locator(".report-card").filter({ hasText: "候选病害与鉴别" })).toContainText("匹配分");
+  await expect(page.locator(".report-card").filter({ hasText: "多智能体博弈" })).toContainText("共识");
   await capture(page, testInfo, "05-maize-diagnosis-with-upload.png");
 
   await page.getByRole("button", { name: /查看历史记录/ }).last().click();
   await expect(page.locator(".history-item").first()).toBeVisible();
+  await expect(page.locator(".history-query").first()).not.toHaveText("");
   await page.locator(".history-item").first().click();
   await expect(page.locator(".history-detail-panel")).toContainText("执行 Trace");
+  await expect(page.locator(".history-detail-panel")).toContainText("人工复核与处置回填");
   await page.getByText("展开 Trace 事件").click();
   await expect(page.locator(".history-detail-panel pre").last()).toBeVisible();
+  await page.getByRole("button", { name: "部分符合", exact: true }).click();
+  await expect(page.locator(".feedback-buttons button.active").first()).toHaveText("部分符合");
+  await expect(page.getByRole("status").filter({ hasText: "人工复核已保存" })).toBeVisible();
+  await page.getByRole("button", { name: "有效", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "处置效果已保存" })).toBeVisible();
+  await expect(page.locator(".outcome-badge")).toContainText("有效");
   await capture(page, testInfo, "06-history-detail-and-trace.png");
 });
 
@@ -205,7 +216,7 @@ test("runs the wheat differential fixture through the real API path", async ({ p
   await runDemo(page, 1);
   await expect(page.locator(".fixture-badge")).toHaveText("DEMO / FIXTURE MODE");
   await expect(page.locator(".result-section")).toContainText("鉴别");
-  await expect(page.locator(".trace-card")).toContainText("Judge 评估");
+  await expect(page.locator(".trace-card")).toContainText("Judge 裁决");
   await capture(page, testInfo, "07-wheat-differential.png");
 });
 

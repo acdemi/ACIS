@@ -13,7 +13,7 @@ import math
 import os
 import re
 from typing import Any
-from uuid import uuid5, NAMESPACE_URL
+from uuid import NAMESPACE_URL, uuid5
 
 from acis.knowledge.rag.knowledge_base import CROP_MAP, DISEASE_DB, search_disease
 
@@ -171,7 +171,12 @@ def _memory_hits(query: str, crop: str = "", top_k: int | None = None) -> list[R
 def _qdrant_client():
     from qdrant_client import QdrantClient
 
-    return QdrantClient(url=os.environ.get("QDRANT_URL", DEFAULT_QDRANT_URL), timeout=3.0)
+    return QdrantClient(
+        url=os.environ.get("QDRANT_URL", DEFAULT_QDRANT_URL),
+        timeout=3.0,
+        # Offline/absent Qdrant must degrade quietly instead of warning per call.
+        check_compatibility=False,
+    )
 
 
 def _collection_name() -> str:

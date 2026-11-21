@@ -11,20 +11,14 @@ from __future__ import annotations
 
 import os
 import random
-import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-os.environ.setdefault("AGRI_AI_DB_PATH", str(ROOT / "data" / "calib.db"))
-os.environ.setdefault("AGRI_AI_CALIBRATION", "0")  # 生成期间关闭校准，收集原始置信度
-
 from acis.core.orchestrator import AgentOrchestrator
-from acis.reasoning.rule_engine import sensor_anomaly
 from acis.evaluation.evals.fixtures import FIXTURES
+from acis.reasoning.rule_engine import sensor_anomaly
 from acis.utils.confidence_calibration import Calibrator
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def _pathology_correct(trace, ground_truth) -> int:
@@ -46,6 +40,8 @@ def _collect_counterfactual(cal: Calibrator, trace, ground_truth) -> None:
 
 
 def main() -> None:
+    os.environ.setdefault("AGRI_AI_DB_PATH", str(ROOT / "data" / "calib.db"))
+    os.environ.setdefault("AGRI_AI_CALIBRATION", "0")  # 生成期间关闭校准，收集原始置信度
     cal = Calibrator(enabled=False)
     cal._training.clear()  # 每次从零生成，避免叠加历史快照
     orch = AgentOrchestrator(use_langgraph=True)

@@ -1,5 +1,6 @@
 """PathologyAgent - 专家层 病理诊断（ACIS 2.0：内置反事实要求）"""
 from __future__ import annotations
+
 from acis.core.types import AgentOutput, RequestContext
 from acis.knowledge.rag.knowledge_base import diagnose_and_advise
 

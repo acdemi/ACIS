@@ -21,13 +21,30 @@ import logging
 import os
 import random
 import sys
+from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
-from pathlib import Path
 
-from acis.reasoning.planner import build_planner, ExecutionPlan
-from acis.reasoning.tool_router import ToolRouter, ToolRoutingResult
+from acis.agents.case_memory_agent import CaseMemoryAgent
+from acis.agents.cultivation_agent import CultivationAgent
+from acis.agents.ecology_agent import EcologyAgent
+from acis.agents.economic_agent import EconomicAgent
+from acis.agents.judge_agent import JudgeAgent
+from acis.agents.kg_agent import KnowledgeGraphAgent
+from acis.agents.meteorology_agent import MeteorologyExpertAgent
+from acis.agents.outcome_agent import OutcomeAgent
+from acis.agents.pathology_agent import PathologyAgent
+from acis.agents.rag_memory_agent import RagMemoryAgent
+from acis.agents.sensor_agent import SensorAgent
+from acis.agents.vision_agent import VisionAgent
+from acis.agents.weather_agent import WeatherAgent
+from acis.core.types import AgentOutput as AgentOutput
+from acis.core.types import DebateResult as DebateResult
+from acis.core.types import DecisionOutput, RequestContext
 from acis.observability.trace import Trace, collect_pipeline_trace, export_trace_json
+from acis.reasoning.debate.engine import DebateEngine
+from acis.reasoning.planner import ExecutionPlan, build_planner
+from acis.reasoning.tool_router import ToolRouter, ToolRoutingResult
 
 logger = logging.getLogger(__name__)
 
@@ -50,22 +67,6 @@ def _print_safe(text: str) -> None:
     data = text.encode(encoding, errors="replace")
     stream.write(data.decode(encoding, errors="replace") + "\n")
     stream.flush()
-
-from acis.core.types import AgentOutput as AgentOutput, DebateResult as DebateResult, RequestContext, DecisionOutput
-from acis.agents.sensor_agent import SensorAgent
-from acis.agents.weather_agent import WeatherAgent
-from acis.agents.vision_agent import VisionAgent
-from acis.agents.rag_memory_agent import RagMemoryAgent
-from acis.agents.kg_agent import KnowledgeGraphAgent
-from acis.agents.case_memory_agent import CaseMemoryAgent
-from acis.agents.outcome_agent import OutcomeAgent
-from acis.agents.pathology_agent import PathologyAgent
-from acis.agents.meteorology_agent import MeteorologyExpertAgent
-from acis.agents.cultivation_agent import CultivationAgent
-from acis.agents.economic_agent import EconomicAgent
-from acis.agents.ecology_agent import EcologyAgent
-from acis.agents.judge_agent import JudgeAgent
-from acis.reasoning.debate.engine import DebateEngine
 
 
 def _extract_greenhouse_id(query: str) -> str:
@@ -119,6 +120,61 @@ def build_context(query: str, image_path: str | None = None) -> RequestContext:
     )
 
 
+def _build_evidence_summary(
+    *,
+    pathology_evidence: dict,
+    candidates: list[dict],
+    debate,
+    kg: dict,
+    rag_sources: list[dict],
+    sensor,
+) -> list[str]:
+    """Compose the top-level ``report.evidence`` list the Web UI renders.
+
+    Contract: ``web/src/components/ResultPanel.vue`` reads
+    ``result.report.evidence`` for the "诊断依据" card, so this summary must
+    exist on every report.  Only real, already-collected evidence is listed —
+    nothing is invented when a source is empty.
+    """
+    evidence: list[str] = []
+    symptoms = list(pathology_evidence.get("symptoms", []) or [])
+    for candidate in candidates:
+        matched = candidate.get("matched_symptoms") or []
+        name = candidate.get("name") or ""
+        label = f"{name} 命中症状：" + "、".join(str(item) for item in matched) if matched else ""
+        if label and label not in evidence:
+            evidence.append(label)
+    for symptom in symptoms:
+        item = f"观察到症状：{symptom}"
+        if item not in evidence:
+            evidence.append(item)
+    for issue in pathology_evidence.get("environment_issues", []) or []:
+        evidence.append(str(issue))
+    for consensus in (getattr(debate, "consensus", None) or []):
+        item = f"多专家共识：{consensus}"
+        if item not in evidence:
+            evidence.append(item)
+    diseases = kg.get("diseases") or []
+    if diseases:
+        evidence.append("知识图谱参照病害：" + "、".join(str(name) for name in diseases))
+    if rag_sources:
+        titles = [
+            str(source.get("title") or source.get("source") or source.get("id") or "")
+            for source in rag_sources
+        ]
+        titles = [title for title in titles if title]
+        if titles:
+            evidence.append("检索到相关知识：" + "、".join(titles[:3]))
+    sensor_evidence = (sensor.evidence or {}) if sensor else {}
+    reading = sensor_evidence.get("reading") or {}
+    if isinstance(reading, dict) and reading:
+        reading_text = reading.get("reading") if isinstance(reading.get("reading"), dict) else reading
+        pairs = [f"{key}={value}" for key, value in list(reading_text.items())[:4]]
+        if pairs:
+            evidence.append("传感器读数：" + "、".join(pairs))
+    return evidence
+
+
 def build_diagnosis_report(
     decision: DecisionOutput,
     context: RequestContext,
@@ -166,6 +222,14 @@ def build_diagnosis_report(
         "tomato": "番茄", "cucumber": "黄瓜", "sugar_beet": "甜菜",
         "cotton": "棉花", "maize": "玉米", "wheat": "小麦", "unknown": "未识别",
     }
+    evidence_summary = _build_evidence_summary(
+        pathology_evidence=pathology_evidence,
+        candidates=candidates,
+        debate=decision.debate,
+        kg=kg,
+        rag_sources=rag_sources,
+        sensor=sensor,
+    )
     confidence_band = "较高" if decision.confidence >= 0.7 else "中等" if decision.confidence >= 0.5 else "偏低"
     return {
         "request_id": request_id,
@@ -176,6 +240,8 @@ def build_diagnosis_report(
         "environment": (sensor.evidence or {}).get("reading", {}) if sensor else {},
         "diagnosis": decision.decision,
         "candidates": candidates,
+        "evidence": evidence_summary,
+        "reasoning_trace": decision.reasoning_trace,
         "diagnostic_basis": [
             {
                 "agent": output.agent,

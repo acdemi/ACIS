@@ -1,30 +1,25 @@
 """FastAPI gateway for the agriculture Agent orchestrator."""
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[2]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-from acis.config import load_env, upload_dir, web_dist_dir
-
-import logging
 import hmac
+import logging
 import os
 import warnings
 from contextlib import asynccontextmanager
 from io import BytesIO
+from pathlib import Path
 from typing import Literal
 from uuid import uuid4
-from fastapi import FastAPI, HTTPException, Path as APIPath, Query, Request
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Path as APIPath
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
 from PIL import Image
+from pydantic import BaseModel, Field
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
+from acis.config import load_env, upload_dir, web_dist_dir
 from acis.core.orchestrator import AgentOrchestrator, _decision_payload
 from acis.utils.judge_runtime import resolve_judge_config
 

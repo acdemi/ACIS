@@ -1,6 +1,6 @@
 """气象数据服务（模拟）"""
-import random
 import math
+import random
 from datetime import datetime, timedelta
 
 _WEATHER_STATE = {"condition": "多云转晴", "season": "夏季", "region": "华北平原", "base_temp": 32.0, "base_humidity": 55.0}
@@ -42,5 +42,6 @@ def get_weather_alerts():
         alerts.append({"type": "高温预警", "level": "橙色" if current["temperature"] > 37 else "黄色", "description": WEATHER_WARNINGS["高温"]["description"], "current_value": current["temperature"]})
     if current["wind_speed"] > WEATHER_WARNINGS["大风"]["trigger_wind"]:
         alerts.append({"type": "大风预警", "level": "蓝色", "description": WEATHER_WARNINGS["大风"]["description"], "current_value": current["wind_speed"]})
-    if not alerts: alerts.append({"type": "无预警", "description": "当前无生效的气象预警"})
+    if not alerts:
+        alerts.append({"type": "无预警", "description": "当前无生效的气象预警"})
     return alerts

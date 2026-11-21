@@ -31,7 +31,7 @@ from datetime import datetime
 from typing import Any
 
 from acis.config import resolve_path
-from acis.knowledge.rag.knowledge_base import CROP_MAP, DISEASE_DB, _DISEASE_KEYWORDS
+from acis.knowledge.rag.knowledge_base import _DISEASE_KEYWORDS, CROP_MAP, DISEASE_DB
 
 # ============================================================
 # 作物归一化

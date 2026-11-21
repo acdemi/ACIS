@@ -37,6 +37,32 @@ export interface KnowledgeSource {
   content?: string;
 }
 
+export interface CandidateDiagnosis {
+  name?: string;
+  crop?: string;
+  match_score?: number;
+  matched_symptoms?: string[];
+}
+
+export interface CriticRuntime {
+  triggered?: boolean;
+  mode?: string;
+  rounds?: number;
+  winner?: string;
+  loser?: string;
+  resolution?: string;
+  escalate?: boolean;
+  down_weighted?: Array<{ agent?: string; from?: number; to?: number }>;
+}
+
+export interface DebateResult {
+  consensus?: string[];
+  conflicts?: string[];
+  missing_evidence?: string[];
+  risk_level?: string;
+  critic?: CriticRuntime;
+}
+
 export interface DiagnosisReport {
   crop?: { code?: string; label?: string };
   growth_stage?: string;
@@ -44,14 +70,22 @@ export interface DiagnosisReport {
   diagnosis?: string;
   status?: string;
   confidence?: { score?: number; band?: string; meaning?: string };
-  candidates?: Array<Record<string, unknown> & { name?: string; confidence?: number }>;
+  candidates?: CandidateDiagnosis[];
   evidence?: string[];
+  reasoning_trace?: string;
   differential_analysis?: { alternative?: string; rejection_reason?: string };
   knowledge_sources?: {
     rag_status?: string;
     rag?: KnowledgeSource[];
-    kg?: { backend?: string; status?: string };
+    kg?: {
+      backend?: string;
+      status?: string;
+      diseases?: string[];
+      triples?: Array<Record<string, unknown>>;
+      error?: string | null;
+    };
   };
+  critic_runtime?: CriticRuntime;
   risk?: string;
   recommendations?: string[];
   follow_up_questions?: string[];
@@ -83,6 +117,8 @@ export interface DiagnosisResult {
   action_plan: string[];
   traces: AgentTrace[];
   report: DiagnosisReport;
+  debate?: DebateResult;
+  reasoning_trace?: string;
   trace_id?: string;
   trace?: DiagnosisTrace;
   judge_analysis?: Record<string, unknown>;
@@ -100,11 +136,14 @@ export interface DecisionSummary {
   risk_level: string;
   judge_mode: string;
   feedback?: string | null;
+  feedback_note?: string | null;
+  outcome?: string | null;
 }
 
 export interface DecisionDetail extends DecisionSummary {
   action_plan?: string[];
   traces?: AgentTrace[];
+  debate?: DebateResult;
   report_json?: DiagnosisReport;
   trace_json?: DiagnosisTrace;
   trace_id?: string;
@@ -203,9 +242,22 @@ export function sendFeedback(
   apiKey: string,
   id: number,
   feedback: "correct" | "incorrect" | "partial",
+  note = "",
 ): Promise<DecisionDetail> {
   return requestJson<DecisionDetail>(`/decisions/${id}/feedback`, apiKey, {
     method: "POST",
-    body: JSON.stringify({ feedback }),
+    body: JSON.stringify({ feedback, note }),
+  });
+}
+
+export function sendOutcome(
+  apiKey: string,
+  id: number,
+  outcome: "有效" | "部分有效" | "无效",
+  note = "",
+): Promise<DecisionDetail> {
+  return requestJson<DecisionDetail>(`/decisions/${id}/outcome`, apiKey, {
+    method: "POST",
+    body: JSON.stringify({ outcome, note }),
   });
 }

@@ -6,20 +6,15 @@ Run from repo root:
 
 from __future__ import annotations
 
+import os
 import random
-import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-import os
-os.environ.setdefault("AGRI_AI_DB_PATH", str(ROOT / "data" / "eval.db"))
-
 from acis.core.orchestrator import AgentOrchestrator, build_context
-from acis.reasoning.rule_engine import sensor_anomaly
 from acis.evaluation.evals.fixtures import FIXTURES
+from acis.reasoning.rule_engine import sensor_anomaly
+
+ROOT = Path(__file__).resolve().parents[3]
 
 
 def assert_decision_shape(decision) -> None:
@@ -77,6 +72,7 @@ def run_fixture(orchestrator: AgentOrchestrator, fx: dict) -> None:
 
 
 def main() -> None:
+    os.environ.setdefault("AGRI_AI_DB_PATH", str(ROOT / "data" / "eval.db"))
     orchestrator = AgentOrchestrator(use_langgraph=True)
     print(f"running {len(FIXTURES)} fixtures (langgraph + critic)...")
     for fx in FIXTURES:

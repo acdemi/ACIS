@@ -11,10 +11,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from acis.observability.trace.types import Trace
 from typing import Any
 
 from acis.core.decision import decision_correctness, validate_confidence
+from acis.observability.trace.types import Trace
 
 #: Memory-layer agent outputs at or above this confidence count as a
 #: retrieval / replay "hit". The agents emit ~0.25-0.3 for misses and

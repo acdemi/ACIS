@@ -122,7 +122,7 @@ python -m acis --rules-only --seed 7 "温室A番茄叶片出现黄斑，叶背�
 
 ### Vue Web 开发模式
 
-要求 Node.js 22 LTS（Docker 构建固定 Node `22.22.2`）。在两个终端分别启动 API 和前端：
+要求 Node.js 22 LTS（≥22.12，Docker 构建固定 Node `22.22.2`）。在两个终端分别启动 API 和前端：
 
 ```powershell
 # 终端一：本地 API。将示例值替换为本机专用、至少 32 个 ASCII 字符的随机 Key
@@ -145,7 +145,7 @@ npm ci --prefix web
 npm --prefix web run build
 ```
 
-之后双击仓库根目录 `start_acis.bat`，脚本检查 Python、依赖导入与 `web/dist`，以 `127.0.0.1` 启动 FastAPI，健康检查成功后打开默认浏览器。双击 `stop_acis.bat` 停止本启动器管理的进程。启动器不创建或覆盖虚拟环境、不写入 `.env`、不杀占用端口的进程；启停操作串行化，停止前校验 PID、可执行路径、启动时间、app-dir 与端口。日志位于 `logs/acis-local-*.out.log` 和 `logs/acis-local-*.err.log`。默认端口为 `8000`，可用 `$env:ACIS_LOCAL_PORT='8010'` 改端口；API Key 仍需在 Web 侧栏输入。日常启动不需要运行 Node/Vite。
+之后运行 `acis.bat local start`（或双击 `acis.bat` 后选择本地启动），脚本检查 Python、依赖导入与 `web/dist`，以 `127.0.0.1` 启动 FastAPI，健康检查成功后打开默认浏览器。运行 `acis.bat local stop`（或双击 `stop_acis.bat`）停止本启动器管理的进程。启动器不创建或覆盖虚拟环境、不写入 `.env`、不杀占用端口的进程；启停操作串行化，停止前校验 PID、可执行路径、启动时间、app-dir 与端口。日志位于 `logs/acis-local-*.out.log` 和 `logs/acis-local-*.err.log`。默认端口为 `8000`，可用 `$env:ACIS_LOCAL_PORT='8010'` 改端口；API Key 仍需在 Web 侧栏输入。日常启动不需要运行 Node/Vite。
 
 ### Windows 统一入口 `acis.bat`
 
@@ -163,11 +163,11 @@ acis.bat local start 8010   # 自定义本地端口（等价写法：local start
 acis.bat help               # 查看全部用法
 ```
 
-`start_acis.bat` / `stop_acis.bat` 保持原有行为；Linux / macOS 继续使用 `./start.sh`。
+`acis.bat local start` / `acis.bat local stop` 为本地启停入口，`stop_acis.bat` 作为兼容快捷方式保留；Linux / macOS 继续使用 `./start.sh`。
 
 ### 浏览器 E2E
 
-使用 Node.js 22 LTS、项目 Python 环境和已安装的 Chromium：
+使用 Node.js 22 LTS（≥22.12）、项目 Python 环境和已安装的 Chromium：
 
 ```powershell
 npm ci --prefix web
@@ -248,12 +248,12 @@ KG参照疾病：番茄叶霉病、番茄早疫病；未触发KG硬约束否决�
 
 | 项目 | 结果 | 说明 |
 |---|---|---|
-| 测试套件 | 33 个测试文件 / **404 passed + 2 module-level skip** | 包化重构后 `pytest -q` 实测；含 2 个显式 skip |
-| 全量 pytest（Windows + Python 3.13.3） | **404 passed / 2 skipped / 30 warnings**，202.15s，exit 0 | 两个 skip 因仓库外 Phase 4 harness 缺失；warning 为 1 条 Starlette 弃用提示与 29 条 Qdrant 服务版本探测告警 |
-| 交付诊断测试 | **38 passed / 8 warnings** | `tests/test_delivery_cases_v1.py` + `tests/test_delivery_contract.py`；包含实际诊断输出与 Trace 断言 |
-| Vue 前端 | **9 passed**；Node.js 22.22.2 下 `npm run build` 通过 | Vitest；build 同时运行 Vue 与 Playwright E2E TypeScript 检查及 Vite production build |
-| Vue 浏览器 E2E | **11 passed / 0 failed / 0 skipped** | Chromium + FastAPI + Vue production build；诊断使用 rules Judge / memory RAG-KG，受控故障由浏览器 route 注入；截图和 JSON 在 `reports/web-e2e-20261119064633-515c7dd4-9781-413a-a028-2887c3e6c9d6/` |
-| Web 依赖审计 | production 依赖 **0 项**；开发依赖 **10 项**（1 low / 6 moderate / 1 high / 2 critical） | `npm audit --registry=https://registry.npmjs.org/`；含 Vite/Vitest 测试工具链，尚未升级修复 |
+| 测试套件 | 34 个测试文件 / **409 passed + 2 module-level skip** | 包化重构后 `pytest -q` 实测；含 2 个显式 skip |
+| 全量 pytest（Windows + Python 3.13.3） | **409 passed / 2 skipped / 1 warning**，323.77s，exit 0 | 两个 skip 因仓库外 Phase 4 harness 缺失；剩余 warning 为 Starlette TestClient 弃用提示（Qdrant 探测告警已消除） |
+| 交付诊断测试 | **40 passed** | `tests/test_delivery_cases_v1.py` + `tests/test_delivery_contract.py`；包含实际诊断输出与 Trace 断言 |
+| Vue 前端 | **11 passed**；Node.js 22 LTS（≥22.12）下 `npm run build` 通过 | Vitest 5.1.1；build 同时运行 Vue 与 Playwright E2E TypeScript 检查及 Vite production build |
+| Vue 浏览器 E2E | **11 passed / 0 failed / 0 skipped** | Chromium + FastAPI + Vue production build；诊断使用 rules Judge / memory RAG-KG，受控故障由浏览器 route 注入；截图和 JSON 在 `reports/web-e2e-*/` |
+| Web 依赖审计 | production 依赖 **0 项**；开发依赖 **0 项** | `npm audit --registry=https://registry.npmjs.org/`；Vite 7.3.8 + Vitest 5.1.1，并对 `glob` / `minimatch` 使用修复版 override |
 | Rich TUI 固定案例 | **3/3 完成** | 菜单 7–9；实际报告均落入隔离 SQLite smoke DB |
 | Compose 配置 | **通过**：`docker compose config --quiet` | 仅以进程级非密钥占位值做静态解析；未启动、停止或修改容器与数据卷 |
 | 当前 Docker 镜像构建 | **未验证** | Docker daemon 不可用；本轮未执行 `docker build`。2026-10-24 容器验收是 Vue 多阶段构建前的历史记录 |

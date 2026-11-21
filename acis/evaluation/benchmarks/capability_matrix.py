@@ -43,7 +43,12 @@ from acis.evaluation.benchmarks.capabilities import (
     capability_from_reasoning_feature,
     parse_capabilities,
 )
-from acis.evaluation.benchmarks.loader import CAPABILITY_SUITES, DATASETS_DIR, load_dataset, load_suite
+from acis.evaluation.benchmarks.loader import (
+    CAPABILITY_SUITES,
+    DATASETS_DIR,
+    load_dataset,
+    load_suite,
+)
 from acis.evaluation.benchmarks.metadata import (
     CHALLENGE_TYPES,
     ObservableEvidence,

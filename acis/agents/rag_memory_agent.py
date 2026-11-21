@@ -1,7 +1,9 @@
 """RagMemoryAgent — 记忆层 RAG 检索"""
 from __future__ import annotations
+
 from acis.core.types import AgentOutput, RequestContext
 from acis.knowledge.rag.retriever import retrieve_with_backend
+
 
 class RagMemoryAgent:
     name = "RAG"

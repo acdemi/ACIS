@@ -23,15 +23,10 @@ reporting stay identical across arms.
 from __future__ import annotations
 
 import argparse
-import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[3]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
 
 from acis.evaluation.benchmarks.loader import CAPABILITY_SUITES, suite_dataset_path
 from acis.evaluation.evals.config import AblationConfig, EvalConfig

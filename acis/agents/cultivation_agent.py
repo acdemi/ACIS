@@ -1,5 +1,6 @@
 """CultivationAgent - 专家层 栽培管理（ACIS 2.0：内置反事实要求）"""
 from __future__ import annotations
+
 from acis.core.types import AgentOutput, RequestContext
 from acis.knowledge.rag.knowledge_base import get_farming_guide
 
@@ -19,11 +20,14 @@ class CultivationAgent:
         recommendations, warnings = [], []
         h, t, sm = readings.get("air_humidity"), readings.get("air_temperature"), readings.get("soil_moisture")
         if h is not None and h > 80:
-            warnings.append(f"棚内湿度偏高：{h}%"); recommendations.append("加强通风排湿，避免叶面长时间结露")
+            warnings.append(f"棚内湿度偏高：{h}%")
+            recommendations.append("加强通风排湿，避免叶面长时间结露")
         if t is not None and t > 30:
-            warnings.append(f"棚内温度偏高：{t}℃"); recommendations.append("中午加强遮阳或雾化降温")
+            warnings.append(f"棚内温度偏高：{t}℃")
+            recommendations.append("中午加强遮阳或雾化降温")
         if sm is not None and sm < 35:
-            warnings.append(f"土壤含水量偏低：{sm}%"); recommendations.append("安排小水勤灌，避免一次性大水漫灌")
+            warnings.append(f"土壤含水量偏低：{sm}%")
+            recommendations.append("安排小水勤灌，避免一次性大水漫灌")
         if not recommendations:
             recommendations.append("维持当前管理，继续监测温湿度和叶面状态")
         counterfactual = {

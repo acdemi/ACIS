@@ -13,7 +13,11 @@ from pathlib import Path
 
 from acis.config import db_path as _configured_db_path
 
-_DB_PATH = _configured_db_path()
+#: Explicit path override (tests / offline evaluation pin a throw-away file).
+#: ``None`` means "resolve ``AGRI_AI_DB_PATH`` on every connection", so
+#: ``load_env()`` or runtime environment changes are picked up instead of
+#: being frozen at import time.
+_DB_PATH: Path | None = None
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS decisions (
@@ -59,10 +63,22 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE decisions ADD COLUMN {col} {decl}")
 
 
+def db_path() -> Path:
+    """Return the database path, resolving ``AGRI_AI_DB_PATH`` at call time.
+
+    A non-``None`` ``_DB_PATH`` (set by tests or the offline evaluation) wins
+    over the environment so throw-away databases stay isolated.
+    """
+    if _DB_PATH is not None:
+        return _DB_PATH
+    return _configured_db_path()
+
+
 def get_connection() -> sqlite3.Connection:
     """Return a connection with the schema initialised (idempotent)."""
-    _DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(_DB_PATH))
+    path = db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=5000")
@@ -80,5 +96,3 @@ def connection() -> Iterator[sqlite3.Connection]:
     finally:
         conn.close()
 
-def db_path() -> Path:
-    return _DB_PATH

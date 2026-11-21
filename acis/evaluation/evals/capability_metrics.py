@@ -12,7 +12,6 @@ resulting score dict match :data:`benchmarks.capabilities.ALL_CAPABILITIES`.
 
 from __future__ import annotations
 
-from acis.observability.trace.types import Trace
 from typing import Any
 
 from acis.evaluation.benchmarks.capabilities import ALL_CAPABILITIES, Capability
@@ -22,6 +21,7 @@ from acis.evaluation.evals.metrics import (
     _judge_payload,
     _memory_hits,
 )
+from acis.observability.trace.types import Trace
 
 #: Score dict keys, aligned with the capability enum.
 CAPABILITY_SCORE_KEYS: tuple[str, ...] = tuple(

@@ -32,18 +32,12 @@ from __future__ import annotations
 import argparse
 import os
 import random
-import sys
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[3]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-from acis.observability.trace import Trace, export_trace_json
-
+from acis.core.orchestrator import AgentOrchestrator
 from acis.core.types import AgentOutput, DebateResult
 from acis.evaluation.benchmarks.loader import CAPABILITY_SUITES, suite_dataset_path
 from acis.evaluation.evals.capability_metrics import compute_capability_scores
@@ -54,8 +48,10 @@ from acis.evaluation.evals.metrics import (
     compute_trace_metrics,
 )
 from acis.evaluation.evals.report import write_metrics_csv, write_summary_markdown
-from acis.core.orchestrator import AgentOrchestrator
+from acis.observability.trace import Trace, export_trace_json
 from acis.reasoning.rule_engine import sensor_anomaly
+
+ROOT = Path(__file__).resolve().parents[3]
 
 
 class _NoopAgent:

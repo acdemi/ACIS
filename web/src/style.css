@@ -63,6 +63,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .credential-card input::placeholder { color: #809388; font-family: inherit; }
 .credential-card form button { min-height: 32px; border: 0; border-radius: 6px; color: var(--forest-deep); background: var(--lime); font-size: 10px; font-weight: 700; }
 .credential-card form button:disabled { cursor: wait; opacity: .7; }
+.credential-remember { display: flex; align-items: center; gap: 6px; color: #9aab9e; font-size: 8px; cursor: pointer; }
+.credential-remember input { width: 12px; height: 12px; flex: 0 0 auto; padding: 0; border: 0; background: transparent; accent-color: #c6dea9; }
 .credential-hint, .credential-error, .credential-success { margin: 8px 0 0; color: #91a396; font-size: 8px; line-height: 1.5; }
 .credential-error { color: #f1aa98; }
 .credential-success { color: #c6dea9; }

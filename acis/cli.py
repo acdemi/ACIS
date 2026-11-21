@@ -83,10 +83,11 @@ def doctor() -> int:
         if not _check(f"dependency {name} ({label})", _module_available(name)):
             failures += 1
     for name, label in OPTIONAL_MODULES:
+        available = _module_available(name)
         _check(
             f"optional {name} ({label})",
-            _module_available(name),
-            "not installed; runtime fallback applies",
+            available,
+            "installed" if available else "not installed; runtime fallback applies",
             required=False,
         )
 

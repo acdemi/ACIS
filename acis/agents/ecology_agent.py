@@ -4,6 +4,7 @@
 警告或替代方案。高毒农药触发“生态 vs 效率”冲突，中毒农药仅作告警。
 """
 from __future__ import annotations
+
 from acis.core.types import AgentOutput, RequestContext
 
 # ---- 农药-天敌对照表 ----

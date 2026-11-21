@@ -13,10 +13,10 @@ import os
 from dataclasses import asdict
 from typing import Any
 
-from acis.core.types import AgentOutput, DebateResult, DecisionOutput, RequestContext
-from acis.core.decision import is_abstention as _is_abstention
 from acis.core.decision import decision_text as _decision_text
+from acis.core.decision import is_abstention as _is_abstention
 from acis.core.decision import normalize_decision_label as _normalize_label
+from acis.core.types import AgentOutput, DebateResult, DecisionOutput, RequestContext
 from acis.knowledge.kg.adapter import load_draft_triples, propose_triple, query_kg
 from acis.utils.confidence_calibration import (
     DecisionCalibrator,
@@ -26,8 +26,8 @@ from acis.utils.confidence_calibration import (
 from acis.utils.judge_runtime import (
     JudgeRuntimeConfig,
     classify_failure,
-    redact_error_detail,
     judge_default_headers,
+    redact_error_detail,
     resolve_judge_config,
 )
 from acis.utils.omission import (
@@ -214,14 +214,16 @@ class JudgeAgent:
     @staticmethod
     def _sensor_readings(outputs) -> dict[str, float]:
         sensor = next((o for o in outputs if o.agent == "传感器Agent"), None)
-        if not sensor: return {}
+        if not sensor:
+            return {}
         readings = sensor.evidence.get("reading", {}).get("readings", {})
         km = {"air_temperature": "temperature", "air_humidity": "humidity", "soil_moisture": "soil_moisture", "co2": "co2"}
         result = {}
         for rk, mk in km.items():
             v = readings.get(rk)
             if v is not None:
-                try: result[mk] = float(v)
+                try:
+                    result[mk] = float(v)
                 except (TypeError, ValueError):
                     pass
         return result
@@ -236,14 +238,18 @@ class JudgeAgent:
             matched = next((d for d in kg_diseases if d in claim), None)
             kg_match = "完全匹配" if matched else ("部分匹配" if kg_diseases else "无KG数据")
             for c in hard_constraints:
-                if not matched or c["disease"] != matched: continue
+                if not matched or c["disease"] != matched:
+                    continue
                 cur = sensor_readings.get(c["metric"])
-                if cur is None: continue
+                if cur is None:
+                    continue
                 if c["operator"] == ">" and cur < c["threshold"] * 0.6:
                     metric = c["metric"]
                     threshold = c["threshold"]
                     rule_violations.append(f"{matched}要求{metric}>{threshold}，当前{cur}，硬约束不满足")
-                    kg_match = "冲突"; vetoed = True; break
+                    kg_match = "冲突"
+                    vetoed = True
+                    break
             agent_diagnoses.append({"agent": pathology.agent, "claim": claim, "kg_match": kg_match, "conflict_reason": rule_violations[-1] if rule_violations else ""})
         return {"agent_diagnoses": agent_diagnoses, "rule_violations": rule_violations, "vetoed": vetoed, "kg_diseases": kg_diseases}
 
@@ -338,7 +344,8 @@ class JudgeAgent:
             decision = cultivation.claim
         else:
             decision = "继续采集证据后再决策"
-        if vetoed: confidence = round(min(confidence, 0.6), 2)
+        if vetoed:
+            confidence = round(min(confidence, 0.6), 2)
         omission = self._omission_analysis(outputs, kg, consistency)
         confidence = apply_omission_penalty(confidence, omission["omission_score"])
         kg_evo = self._kg_evolution(outputs, kg, context)
@@ -347,18 +354,26 @@ class JudgeAgent:
         action_plan = []
         for o in outputs:
             for r in o.recommendations:
-                if r not in action_plan: action_plan.append(r)
-        if debate.missing_evidence: action_plan.append("补充叶片近景图像，提升视觉和病理交叉验证置信度")
-        if debate.conflicts: action_plan.append("存在策略冲突时，以病害风险控制优先，再安排水肥作业")
-        if consistency["rule_violations"]: action_plan.append("当前环境与首选诊断的KG硬约束冲突，建议复核传感器数据并人工确认")
-        if omission["append_warning"]: action_plan.append("存在集体忽略风险，建议补充检索KG中未覆盖病害并人工复核")
+                if r not in action_plan:
+                    action_plan.append(r)
+        if debate.missing_evidence:
+            action_plan.append("补充叶片近景图像，提升视觉和病理交叉验证置信度")
+        if debate.conflicts:
+            action_plan.append("存在策略冲突时，以病害风险控制优先，再安排水肥作业")
+        if consistency["rule_violations"]:
+            action_plan.append("当前环境与首选诊断的KG硬约束冲突，建议复核传感器数据并人工确认")
+        if omission["append_warning"]:
+            action_plan.append("存在集体忽略风险，建议补充检索KG中未覆盖病害并人工复核")
         need_human_review = bool(vetoed or debate.conflicts or confidence < 0.5 or debate.critic.get("escalate"))
         kg_join = "、".join(consistency["kg_diseases"]) or "无"
         trace_parts = [f"KG参照疾病：{kg_join}"]
-        if consistency["rule_violations"]: trace_parts.append("硬约束否决：" + "；".join(consistency["rule_violations"]))
-        else: trace_parts.append("未触发KG硬约束否决")
+        if consistency["rule_violations"]:
+            trace_parts.append("硬约束否决：" + "；".join(consistency["rule_violations"]))
+        else:
+            trace_parts.append("未触发KG硬约束否决")
         trace_parts.append(f"风险等级={debate.risk_level}，置信度={confidence}")
-        if debate.critic.get("triggered"): trace_parts.append("Critic反驳：" + debate.critic.get("resolution", ""))
+        if debate.critic.get("triggered"):
+            trace_parts.append("Critic反驳：" + debate.critic.get("resolution", ""))
         if omission["append_warning"]:
             omitted_join = "、".join(omission["ignored_candidates"]) or "无"
             score_pct = format(omission["omission_score"], ".0%")
@@ -484,14 +499,21 @@ class JudgeAgent:
         }
         action_plan = self._clean_string_list(llm.get("action_plan")) or fb.action_plan
         risk_level = str(llm.get("risk_level") or fb.risk_level).lower()
-        if risk_level not in {"low", "medium", "high"}: risk_level = fb.risk_level
+        if risk_level not in {"low", "medium", "high"}:
+            risk_level = fb.risk_level
         need_human_review = bool(llm.get("need_human_review", fb.need_human_review))
-        if abstention_policy.get("overridden"): need_human_review = True
-        if not confidence_scored: need_human_review = True
-        if confidence > 0.9 and (need_human_review or debate.conflicts): confidence = 0.9; need_human_review = True
+        if abstention_policy.get("overridden"):
+            need_human_review = True
+        if not confidence_scored:
+            need_human_review = True
+        if confidence > 0.9 and (need_human_review or debate.conflicts):
+            confidence = 0.9
+            need_human_review = True
         summary = str(llm.get("summary") or fb.summary)
-        if "DeepSeek" not in summary: summary = f"DeepSeek Judge 结构化裁决：{summary}"
-        if debate_round >= 2: summary = f"【第二轮辩论后裁决】{summary}"
+        if "DeepSeek" not in summary:
+            summary = f"DeepSeek Judge 结构化裁决：{summary}"
+        if debate_round >= 2:
+            summary = f"【第二轮辩论后裁决】{summary}"
         omission = fb.judge_analysis.get("collective_omission", {})
         result = DecisionOutput(summary=summary, decision=decision, confidence=confidence, risk_level=risk_level, action_plan=action_plan[:6], debate=debate, traces=outputs, judge_mode="deepseek", need_human_review=need_human_review, reasoning_trace=str(llm.get("reasoning_trace") or fb.reasoning_trace), judge_analysis={"consistency_analysis": llm.get("consistency_analysis", {}), "evidence_scores": llm.get("evidence_scores", {}), "kg_contribution": llm.get("kg_contribution", ""), "kg": {"diseases": kg.get("diseases", []), "rules": kg.get("rules", []), "backend": kg.get("backend", "memory")}, "critic": debate.critic, "collective_omission": omission, "kg_evolution": fb.judge_analysis.get("kg_evolution", {}), "calibration": self.calibrator.status(), "confidence_design": confidence_design, "memory_gate": memory_gate}, token_usage=token_usage)
         _attach_judge_runtime(
@@ -682,7 +704,8 @@ class JudgeAgent:
     def _clean_string_list(v): return [str(x).strip() for x in v if str(x).strip()] if isinstance(v, list) else []
     @staticmethod
     def _clean_confidence(v, default):
-        try: return round(min(0.95, max(0.1, float(v))), 2)
+        try:
+            return round(min(0.95, max(0.1, float(v))), 2)
         except (TypeError, ValueError):
             return default
 

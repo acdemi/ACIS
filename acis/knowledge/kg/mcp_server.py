@@ -17,16 +17,9 @@
 需要运行：Neo4j 数据库（默认 bolt://localhost:7687），并已导入 AgriKG 数据
 """
 
-import sys
-from pathlib import Path
-
 from mcp.server.fastmcp import FastMCP
 
-ROOT = Path(__file__).resolve().parents[3]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-from acis.knowledge.kg.adapter import (  # noqa: E402
+from acis.knowledge.kg.adapter import (
     NEO4J_URI,
     _neo4j_available,
     _parse_base_info,

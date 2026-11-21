@@ -1,7 +1,7 @@
 """TUI 演示界面 — 农业 Agent v4 多智能体决策系统
 
 交互式终端界面，用于演示完整诊断流程，基于 rich。
-单文件、零额外配置：自动加载 DeepSeek Key 与 Neo4j 连接，离线可跑。
+拆分自旧单文件 TUI（panels / widgets / constants 子模块），离线可跑。
 
 启动：
     python -m acis tui        （旧入口 python -m ui.tui 仍保留弃用 shim）
@@ -11,22 +11,9 @@ from __future__ import annotations
 
 import json
 import logging
-from pathlib import Path
-
 import os
 import random
-
-
-# 离线/编码兜底
-os.environ.setdefault("NEO4J_URI", "bolt://localhost:7687")
-os.environ.setdefault("NEO4J_USER", "neo4j")
-os.environ.setdefault("HF_HUB_OFFLINE", "1")
-os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
-os.environ.setdefault("PYTHONIOENCODING", "utf-8")
-
-_DEEPSEEK_CONFIGURED = bool(os.environ.get("DEEPSEEK_API_KEY", "").strip())
-_NEO4J_CONFIGURED = bool(os.environ.get("NEO4J_PASSWORD", "").strip())
-logger = logging.getLogger(__name__)
+from pathlib import Path
 
 from rich import box
 from rich.align import Align
@@ -40,18 +27,47 @@ from acis.core.orchestrator import AgentOrchestrator, build_context
 from acis.reasoning.rule_engine import sensor_anomaly
 
 from .constants import (
+    _ARCH_LINES,
     CROP_CN,
     DEMO_SCENARIOS,
     INTENT_CN,
     KG_MATCH_STYLE,
     LAYER_STYLE,
-    _ARCH_LINES,
 )
+from .panels import render_help, render_system_detail
+from .widgets import _bar, _risk_badge, _status_text
+
+logger = logging.getLogger(__name__)
+
 console = Console()
 _orch_cache: dict[tuple[bool, bool], AgentOrchestrator] = {}
 _last_backend = "未运行"
 _last_decision = None
 _last_trace = None
+
+
+def ensure_runtime_defaults() -> None:
+    """Apply offline/encoding fallbacks once, at TUI entry (never at import).
+
+    Design rule: importing library modules never mutates ``os.environ``; the
+    interactive TUI is an application entry point, so its defaults are applied
+    here instead of at module import time.
+    """
+    os.environ.setdefault("NEO4J_URI", "bolt://localhost:7687")
+    os.environ.setdefault("NEO4J_USER", "neo4j")
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+    os.environ.setdefault("PYTHONIOENCODING", "utf-8")
+
+
+def _deepseek_configured() -> bool:
+    """Read DeepSeek key presence at call time (env may change after import)."""
+    return bool(os.environ.get("DEEPSEEK_API_KEY", "").strip())
+
+
+def _neo4j_configured() -> bool:
+    """Read Neo4j password presence at call time (env may change after import)."""
+    return bool(os.environ.get("NEO4J_PASSWORD", "").strip())
 
 
 def _get_orchestrator(use_llm_judge: bool, use_llm_critic: bool) -> AgentOrchestrator:
@@ -72,9 +88,6 @@ def _warmup() -> None:
     except Exception:
         pass
 
-
-from .panels import render_help, render_system_detail
-from .widgets import _bar, _risk_badge, _status_text
 
 
 # ---------------------------------------------------------------------------
@@ -106,13 +119,15 @@ def _render_architecture() -> None:
 
 
 def _render_status(use_llm_judge: bool, use_llm_critic: bool) -> None:
+    deepseek_ok = _deepseek_configured()
+    neo4j_ok = _neo4j_configured()
     if console.size.width < 92:
         table = Table.grid(expand=True, padding=(0, 1))
         table.add_column()
         table.add_column()
         table.add_row(
-            Text(f"DeepSeek: {'已配置' if _DEEPSEEK_CONFIGURED else '未配置'}", style="green" if _DEEPSEEK_CONFIGURED else "yellow"),
-            Text(f"Neo4j: {'已配置' if _NEO4J_CONFIGURED else '未配置'}", style="magenta" if _NEO4J_CONFIGURED else "dim"),
+            Text(f"DeepSeek: {'已配置' if deepseek_ok else '未配置'}", style="green" if deepseek_ok else "yellow"),
+            Text(f"Neo4j: {'已配置' if neo4j_ok else '未配置'}", style="magenta" if neo4j_ok else "dim"),
         )
         table.add_row(Text(f"最近 KG 后端: {_last_backend}", style="cyan"), Text(f"Judge {'开' if use_llm_judge else '关'} · Critic {'开' if use_llm_critic else '关'}", style="dim"))
         console.print(Panel(table, title="系统状态", border_style="dim", padding=(0, 1)))
@@ -123,12 +138,12 @@ def _render_status(use_llm_judge: bool, use_llm_critic: bool) -> None:
     t.add_column(justify="left")
     t.add_column(justify="left")
     t.add_column(justify="right")
-    if _DEEPSEEK_CONFIGURED:
+    if deepseek_ok:
         ds = Text(" DeepSeek: ✓ 已配置 ", style="green")
     else:
         ds = Text(" DeepSeek: ✗ 未配置 ", style="red")
     neo = Text(
-        " Neo4j: ✓ 已配置 " if _NEO4J_CONFIGURED else " Neo4j: 未配置 ",
+        " Neo4j: ✓ 已配置 " if neo4j_ok else " Neo4j: 未配置 ",
         style="magenta",
     )
     rag = Text(f" 最近 KG 后端:{_last_backend} ", style="cyan")
@@ -668,7 +683,7 @@ def _render_history() -> None:
 
 
 def _render_system_detail() -> None:
-    render_system_detail(console, _last_decision, _DEEPSEEK_CONFIGURED)
+    render_system_detail(console, _last_decision, _deepseek_configured())
 
 
 def _render_help() -> None:
@@ -758,13 +773,13 @@ def _run_main() -> None:
         elif choice in ("?", "help"):
             _render_help()
         elif choice == "j":
-            if not _DEEPSEEK_CONFIGURED:
+            if not _deepseek_configured():
                 console.print("[red]未检测到 DeepSeek API Key，无法开启 AI 裁判。[/]")
             else:
                 use_llm_judge = not use_llm_judge
                 console.print(f"[green]DeepSeek Judge：{'开' if use_llm_judge else '关'}[/]")
         elif choice == "c":
-            if not _DEEPSEEK_CONFIGURED:
+            if not _deepseek_configured():
                 console.print("[red]未检测到 DeepSeek API Key，无法开启 Critic 反驳。[/]")
             else:
                 use_llm_critic = not use_llm_critic
@@ -793,6 +808,7 @@ def _run_main() -> None:
 
 
 def main() -> None:
+    ensure_runtime_defaults()
     try:
         _run_main()
     except (KeyboardInterrupt, EOFError):
