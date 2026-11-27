@@ -13,8 +13,6 @@ import json
 import pytest
 
 from acis.core.types import AgentOutput, DebateResult, DecisionOutput, RequestContext  # noqa: E402
-from acis.reasoning.planner.types import ExecutionPlan  # noqa: E402
-from acis.reasoning.tool_router import ToolRequest, ToolRoutingResult  # noqa: E402
 from acis.observability.trace import (  # noqa: E402
     REQUIRED_STAGES,
     STAGE_ORDER,
@@ -25,6 +23,8 @@ from acis.observability.trace import (  # noqa: E402
     export_trace_json,
     trace_to_dict,
 )
+from acis.reasoning.planner.types import ExecutionPlan  # noqa: E402
+from acis.reasoning.tool_router import ToolRequest, ToolRoutingResult  # noqa: E402
 
 FIXED_TIME = "2026-01-01T00:00:00+00:00"
 

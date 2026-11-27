@@ -5,11 +5,10 @@ import random
 import pytest
 
 from acis.agents.rag_memory_agent import RagMemoryAgent
-from acis.core.types import RequestContext
 from acis.core.orchestrator import AgentOrchestrator, build_context
+from acis.core.types import RequestContext
 from acis.knowledge.storage.repository import get_decision
 from acis.ui.demo_cases import DEMO_CASES
-
 
 MAIZE_QUERY, WHEAT_QUERY, INSUFFICIENT_QUERY = (case["query"] for case in DEMO_CASES)
 TEST_API_KEY = "acis-test-key-0123456789abcdef0123456789"
@@ -194,6 +193,7 @@ def test_langgraph_failure_is_visible_as_rules_fallback_in_trace(isolated_databa
 
 def test_api_returns_real_diagnosis_report_and_trace(monkeypatch, isolated_database):
     from fastapi.testclient import TestClient
+
     import acis.api.app as gateway_module
 
     class RulesOrchestrator(AgentOrchestrator):
@@ -232,8 +232,8 @@ def test_builtin_case_patterns_are_not_claimed_as_confirmed_history(isolated_dat
 
 
 def test_critic_missing_credentials_records_rules_fallback(monkeypatch):
-    from acis.reasoning.debate.critic import CriticEngine
     from acis.core.types import DebateResult
+    from acis.reasoning.debate.critic import CriticEngine
 
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     context = RequestContext(
@@ -258,6 +258,7 @@ def test_critic_missing_credentials_records_rules_fallback(monkeypatch):
 
 def test_api_key_protects_diagnosis_and_audit_routes(monkeypatch, isolated_database):
     from fastapi.testclient import TestClient
+
     import acis.api.app as gateway_module
 
     monkeypatch.delenv("ACIS_API_KEY", raising=False)
@@ -292,6 +293,7 @@ def test_api_key_protects_diagnosis_and_audit_routes(monkeypatch, isolated_datab
 
 def test_api_rejects_unbounded_server_image_paths(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
+
     import acis.api.app as gateway_module
 
     monkeypatch.setenv("ACIS_API_KEY", TEST_API_KEY)
@@ -309,8 +311,10 @@ def test_api_rejects_unbounded_server_image_paths(monkeypatch, tmp_path):
 
 def test_api_accepts_staged_image_within_size_limit(monkeypatch, tmp_path):
     from io import BytesIO
-    import acis.api.app as gateway_module
+
     from PIL import Image
+
+    import acis.api.app as gateway_module
 
     upload_dir = tmp_path / "uploads"
     upload_dir.mkdir()
@@ -325,9 +329,11 @@ def test_api_accepts_staged_image_within_size_limit(monkeypatch, tmp_path):
 
 def test_api_rejects_image_content_that_does_not_match_extension(monkeypatch, tmp_path):
     from io import BytesIO
+
     from fastapi import HTTPException
-    import acis.api.app as gateway_module
     from PIL import Image
+
+    import acis.api.app as gateway_module
 
     upload_dir = tmp_path / "uploads"
     upload_dir.mkdir()
@@ -344,6 +350,7 @@ def test_api_rejects_image_content_that_does_not_match_extension(monkeypatch, tm
 
 def test_api_rejects_staged_image_over_size_limit(monkeypatch, tmp_path):
     from fastapi import HTTPException
+
     import acis.api.app as gateway_module
 
     upload_dir = tmp_path / "uploads"
@@ -360,6 +367,7 @@ def test_api_rejects_staged_image_over_size_limit(monkeypatch, tmp_path):
 
 def test_api_rejects_blank_and_oversized_queries(monkeypatch):
     from fastapi.testclient import TestClient
+
     import acis.api.app as gateway_module
 
     monkeypatch.setenv("ACIS_API_KEY", TEST_API_KEY)
@@ -373,6 +381,7 @@ def test_api_rejects_blank_and_oversized_queries(monkeypatch):
 
 def test_api_validates_audit_query_and_feedback_parameters(monkeypatch):
     from fastapi.testclient import TestClient
+
     import acis.api.app as gateway_module
 
     monkeypatch.setenv("ACIS_API_KEY", TEST_API_KEY)

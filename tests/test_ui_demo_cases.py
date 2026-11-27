@@ -3,8 +3,8 @@ from io import StringIO
 from rich.console import Console
 
 from acis.observability.trace.types import Trace, TraceEvent
-from acis.ui.demo_cases import DEMO_CASES
 from acis.ui import tui
+from acis.ui.demo_cases import DEMO_CASES
 
 
 def test_tui_fixed_cases_use_the_shared_v1_inputs():

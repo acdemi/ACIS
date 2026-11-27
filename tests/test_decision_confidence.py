@@ -7,8 +7,8 @@ import json
 import pytest
 
 from acis.agents.judge_agent import JudgeAgent
-from acis.core.types import AgentOutput
 from acis.core.decision import is_abstention
+from acis.core.types import AgentOutput
 from acis.utils.confidence_calibration import (
     Calibrator,
     DecisionCalibrator,

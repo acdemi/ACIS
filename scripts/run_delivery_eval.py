@@ -19,11 +19,11 @@ import platform
 import random
 import sys
 import tempfile
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from time import perf_counter
-from collections.abc import Iterator
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -84,11 +84,11 @@ def _offline_environment(db_path: Path) -> Iterator[None]:
 
 
 def _load_runtime():
-    from acis.evaluation.evals.fixtures import FIXTURES
     import acis.agents.weather as weather_module
-    from acis.core.orchestrator import AgentOrchestrator, build_context
-    from acis.reasoning.rule_engine import sensor_anomaly
     import acis.knowledge.storage.db as database
+    from acis.core.orchestrator import AgentOrchestrator, build_context
+    from acis.evaluation.evals.fixtures import FIXTURES
+    from acis.reasoning.rule_engine import sensor_anomaly
 
     return (
         FIXTURES,

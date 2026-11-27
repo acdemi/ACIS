@@ -1,10 +1,10 @@
 from io import StringIO
-from acis.observability.trace.types import Trace, TraceEvent
 from types import SimpleNamespace
 
 from rich.cells import cell_len
 from rich.console import Console
 
+from acis.observability.trace.types import Trace, TraceEvent
 from acis.ui import tui
 
 

@@ -55,6 +55,13 @@ exclude = [
 select = ["E", "F", "I"]
 ignore = ["E501"]
 
+[tool.ruff.lint.per-file-ignores]
+# Standalone ops scripts must put the repo root on sys.path before importing
+# the ``acis`` package when executed directly (``python scripts/xxx.py``).
+"scripts/fit_decision_calibration.py" = ["E402"]
+"scripts/generate_stability_report.py" = ["E402"]
+"scripts/run_challenge_evaluation.py" = ["E402"]
+
 [tool.pytest.ini_options]
 # Keep test collection inside tests/. The repository root contains local-only
 # artifacts (logs/, results/, data/, .venv, tool caches and pytest temp roots)

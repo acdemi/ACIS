@@ -25,7 +25,6 @@ from acis.utils.omission import (  # noqa: E402
     omission_score,
 )
 
-
 # ----------------------------- pure helpers -----------------------------
 
 

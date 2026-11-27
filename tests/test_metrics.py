@@ -11,7 +11,6 @@ from __future__ import annotations
 import csv
 import json
 from pathlib import Path
-from acis.observability.trace import Trace, TraceEvent
 
 import pytest
 
@@ -28,6 +27,7 @@ from acis.evaluation.evals.report import (
     write_metrics_csv,
     write_summary_markdown,
 )
+from acis.observability.trace import Trace, TraceEvent
 
 FIXED_TIME = "2026-01-01T00:00:00+00:00"
 

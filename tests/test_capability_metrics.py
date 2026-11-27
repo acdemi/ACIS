@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import pytest
 
-from acis.observability.trace import Trace, TraceEvent
-
 from acis.evaluation.evals.capability_metrics import (
     CAPABILITY_SCORE_KEYS,
     compute_capability_scores,
@@ -23,6 +21,7 @@ from acis.evaluation.evals.metrics import (
     aggregate_capability_scores,
     compute_trace_metrics,
 )
+from acis.observability.trace import Trace, TraceEvent
 
 FIXED_TIME = "2026-01-01T00:00:00+00:00"
 
