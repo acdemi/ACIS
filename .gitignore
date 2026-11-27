@@ -44,6 +44,7 @@ results/
 pytest-of-*/
 torchinductor_lkl/
 web/pytest-of-*/
+.pytest-tmp/
 # FUSE mount leftovers observed under data/
 .fuse_hidden*
 
