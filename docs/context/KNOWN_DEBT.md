@@ -13,6 +13,11 @@
   `test_phase4_harness_runtime.py`、`test_phase4_reliability.py` 的模块级 skip）。
   原记录"ACL shim 下 340 passed / 3 failed，`tests/test_experiments.py` 调 git"已证伪：
   该文件无 `subprocess`/`git` 调用，当时的失败同样源于 `tmp_path`。
+- **本机 `tmp_path` 集体报错（2026-11-27 观测，环境问题）**：当前工作区下 `python -m pytest`
+  全量为 **338 passed / 2 skipped / 99 errors**，99 个 error 全部是
+  `OSError: could not create numbered dir ... after 10 tries`（`tmp_path` 创建失败），断言失败数为 0；
+  `danger-full-access` 下同样复现，根因未进一步定位。同处观察到继承的 `Everyone:(CI)(DENY)(DC)` ACE，
+  其下新建子目录无法删除。该数字低于上文 433 passed，引用时按“环境受限”标注。
 - **`NO_PROXY` 含 `[::1]` 会让 Qdrant 客户端构造失败**：本机代理工具同时注入大小写两份
   `NO_PROXY`/`no_proxy` 且含带方括号的 `[::1]`；`httpx 0.28.1` 会把它展开成 `all://*[::1]`，
   在 `QdrantClient(...)` 构造期抛 `httpx.InvalidURL: Invalid port: ':1]'`，RAG 恒定降级到 memory。
@@ -29,7 +34,7 @@
 - **[已解决 2026-11-27] 消融产物不可自证运行模式**：`metrics.csv` 与 `REPORT.md` 已记录真实的 `judge_mode`（含 `rules(fallback)`）与 `use_langgraph`（含 `rules_fallback` 降级识别），`ablation.py` 已支持 `--save-traces`（默认关闭）。
 - **`no_tool_router` 在能力口径上不可验证**：`capability_metrics.py` 的 7 个评分器没有
   tool_router 对应项，该消融只体现为 `tool_usage` 1→0，不会让任何能力分数归零。
-- **单例决策漂移（已定因，待拍板）**：`ce_tomato_mold_dry`（GT=`叶霉病`，`humidity_offset=-30.0`）在规则路径下因 KG 硬约束触发 `vetoed=True`（`humidity>85.0` vs 当前 `33.3`），导致 `JudgeAgent._run_rule_judge` 跳过 `pathology.claim` 并跌落到 `cultivation.claim`（`"已生成栽培管理建议"`），使 `decision_correctness=0`。暂未改 `judge_agent.py` 或数据集，待确认是调整 `vetoed` 兜底模板还是调整 GT 口径。
+- **[已解决 2026-11-27] 单例决策漂移**：`ce_tomato_mold_dry`（GT=`叶霉病`，`humidity_offset=-30.0`）在规则路径下因 KG 硬约束触发 `vetoed=True`（`humidity>85.0` vs 当前 `33.3`），此前 `JudgeAgent._run_rule_judge` 跳过 `pathology.claim` 并跌落到 `cultivation.claim`（`"已生成栽培管理建议"`），使 `decision_correctness=0`。方案 A（最小修复，未改数据集、未对单例特判）：在 `_run_rule_judge` 的决策分支中新增一条 `context.intent == "diagnose"` 且 `pathology` 有明确首选（非"病理证据不足"）且 `vetoed` 为真时的分支，输出 `待复核诊断：<pathology.claim>（与环境硬约束冲突，需人工复核）`；`vetoed` 的置信度降权（`min(confidence, 0.6)`）、`need_human_review`、非 `diagnose` 意图与"病理证据不足"的原有兜底均保持不变。回归用例：`tests/test_judge_veto.py`。
 - **历史 accuracy 口径混用**：Phase 4.1/4.2-R/R3 部分报告中的 `accuracy` 是 factor coverage；
   `scripts/generate_stability_report.py` 仍用历史字段名，易被误读为诊断准确率。对应报告已归档/加注，
   但脚本字段名尚未重命名。
