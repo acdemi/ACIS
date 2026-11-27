@@ -1,13 +1,23 @@
 # Known Technical Debt
 
 > 仅登记当前项目仍存在、且会影响复现/结论可信度的问题；历史 Sprint 细节已移出公开树。
-> 更新：2026-10-24。
+> 更新：2026-11-27（更正"测试与环境"条目；补充评测/消融缺口与 NO_PROXY 环境陷阱）。
 
 ## 测试与环境
 
-- **全量测试未在普通环境验证**：当前只在受限沙箱执行；ACL shim 下为 340 passed / 3 failed，
-  3 个失败均为沙箱禁止子进程管道（`tests/test_experiments.py` 调 git），不是业务断言失败。
-  普通 Windows/Linux 环境需复跑后才能声明“全绿”。
+- **沙箱权限口径（非业务回归）**：本机受限沙箱下 `python -m pytest`（`tmp_path` 建目录报
+  `WinError 5`）与 `npm --prefix web run test`（esbuild `spawn EPERM`）必然失败，属权限限制而非
+  业务断言失败，需用 `danger-full-access` 执行；`python -m ruff check` 与
+  `npm --prefix web run typecheck` 在受限模式下即可通过。2026-11-27 非受限实测：
+  **433 passed / 2 skipped / exit 0**（`tests/` 共 36 个测试文件；2 个 skip 为
+  `test_phase4_harness_runtime.py`、`test_phase4_reliability.py` 的模块级 skip）。
+  原记录"ACL shim 下 340 passed / 3 failed，`tests/test_experiments.py` 调 git"已证伪：
+  该文件无 `subprocess`/`git` 调用，当时的失败同样源于 `tmp_path`。
+- **`NO_PROXY` 含 `[::1]` 会让 Qdrant 客户端构造失败**：本机代理工具同时注入大小写两份
+  `NO_PROXY`/`no_proxy` 且含带方括号的 `[::1]`；`httpx 0.28.1` 会把它展开成 `all://*[::1]`，
+  在 `QdrantClient(...)` 构造期抛 `httpx.InvalidURL: Invalid port: ':1]'`，RAG 恒定降级到 memory。
+  与 Qdrant 是否启动、`QDRANT_URL` 取值、DNS 解析均无关。修复：在源头同时清理两份变量里的
+  `[::1]`（保留裸 `::1`）；仅改 `QDRANT_URL` 无效，只改大写那份可能被小写副本覆盖。
 - **依赖锁的平台局限**：`requirements-lock.txt` 由 Windows + Python 3.13.3 的 `pip freeze` 生成，
   含平台相关包；其他平台应使用 `requirements.txt` 重新解析。
 - **Docker 未验证**：`Dockerfile` / `docker-compose.yml` 存在，但本环境没有 Docker，未构建验证；
@@ -15,6 +25,11 @@
 
 ## 评测与指标
 
+- **[已解决 2026-11-27] 评测入口不加载 `.env`**：已在 `acis/evaluation/evals/` 的 4 个 CLI 入口（`smoke_eval.py`、`fixture_eval.py`、`runner.py`、`ablation.py`）的 `main()` 中补充 `load_env()`（import 时不触发，保持 `setdefault` 语义）；历史在未加载 `.env` 前产出的结果仍只能声明为"规则链路"结果。
+- **[已解决 2026-11-27] 消融产物不可自证运行模式**：`metrics.csv` 与 `REPORT.md` 已记录真实的 `judge_mode`（含 `rules(fallback)`）与 `use_langgraph`（含 `rules_fallback` 降级识别），`ablation.py` 已支持 `--save-traces`（默认关闭）。
+- **`no_tool_router` 在能力口径上不可验证**：`capability_metrics.py` 的 7 个评分器没有
+  tool_router 对应项，该消融只体现为 `tool_usage` 1→0，不会让任何能力分数归零。
+- **单例决策漂移（已定因，待拍板）**：`ce_tomato_mold_dry`（GT=`叶霉病`，`humidity_offset=-30.0`）在规则路径下因 KG 硬约束触发 `vetoed=True`（`humidity>85.0` vs 当前 `33.3`），导致 `JudgeAgent._run_rule_judge` 跳过 `pathology.claim` 并跌落到 `cultivation.claim`（`"已生成栽培管理建议"`），使 `decision_correctness=0`。暂未改 `judge_agent.py` 或数据集，待确认是调整 `vetoed` 兜底模板还是调整 GT 口径。
 - **历史 accuracy 口径混用**：Phase 4.1/4.2-R/R3 部分报告中的 `accuracy` 是 factor coverage；
   `scripts/generate_stability_report.py` 仍用历史字段名，易被误读为诊断准确率。对应报告已归档/加注，
   但脚本字段名尚未重命名。
