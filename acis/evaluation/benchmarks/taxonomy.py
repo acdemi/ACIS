@@ -4,12 +4,12 @@ Defines the five capability suites (planning / memory / debate /
 counterfactual / adversarial), validates that every suite case carries an
 explicit ``design_intent`` explaining which module capability it targets,
 and generates the capability matrix and coverage report documents consumed
-by ``evals/runner.py --suite`` and ``evals/ablation.py --suite``.
+by ``acis/evaluation/evals/runner.py --suite`` and ``acis/evaluation/evals/ablation.py --suite``.
 
 Usage from the repo root::
 
-    python -m benchmarks.taxonomy            # regenerate CAPABILITY_MATRIX.md + COVERAGE.md
-    python -m benchmarks.taxonomy --output-dir <dir>
+    python -m acis.evaluation.benchmarks.taxonomy --output-dir <dir>   # regenerate the docs
+    python -m acis.evaluation.benchmarks.taxonomy
 """
 
 from __future__ import annotations

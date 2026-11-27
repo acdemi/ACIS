@@ -80,7 +80,7 @@ flowchart TD
 | 持久化 | SQLite（标准库 `sqlite3`，`acis/knowledge/storage/db.py`） |
 | 终端 UI | Rich（`acis/ui/tui/`） |
 | Web UI | Vue 3 + Vite + TypeScript；Vitest + vue-tsc |
-| 测试 | pytest（33 个测试文件；见第 8 节实际结果） |
+| 测试 | pytest（36 个测试文件；见第 8 节实际结果） |
 | 可选 Python 依赖 | transformers/torch（视觉可选路径）、scikit-learn（异常检测基线）；不参与 Vue 构建 |
 
 ## 5. 核心工程实现
@@ -94,6 +94,19 @@ flowchart TD
 5. **多入口同链路**：CLI、TUI 与 FastAPI 复用同一个 `AgentOrchestrator`；Vue Web 只调用受保护的 FastAPI API，不复制诊断逻辑。
 6. **离线测试与固定评测**：`tests/` 覆盖契约、回退、Trace 与 CLI 端到端；`scripts/run_delivery_eval.py` 以 12 例固定夹具做零 API 回归。
 7. **Windows 编码兼容**：窄编码控制台（GBK）下 `acis/cli.py` / `acis/core/orchestrator.py` 的 `_print_safe` 降级输出，避免 `UnicodeEncodeError` 把诊断结果顶掉。
+
+## 5.1 三步最短路径（新用户）
+
+在仓库根目录用 Windows PowerShell（Python 3.11+）执行下面三条命令，即可拿到第一份诊断；不需要 Neo4j/Qdrant，也不需要任何 API key：
+
+```powershell
+# 1. 建虚拟环境、安装依赖、设置 UTF-8 输出
+python -m venv .venv; .\.venv\Scripts\Activate.ps1; pip install -r requirements.txt; $env:PYTHONIOENCODING='utf-8'
+# 2. 环境自检：缺依赖、key 或目录不可写时，会直接打印对应修复命令
+python -m acis doctor
+# 3. 跑一份规则诊断（--rules-only 不需要模型 key）
+python -m acis --rules-only --seed 7 "温室A番茄叶片出现黄斑，叶背有灰色霉层，如何处理？"
+```
 
 ## 6. 快速开始
 
@@ -115,7 +128,7 @@ python -m acis --rules-only --seed 7 "温室A番茄叶片出现黄斑，叶背�
 - `--rules-only`：跳过 LangGraph，直接规则编排；`--seed` 固定模拟层随机部分；
 - `--trace-out logs/trace.json`：导出 10 阶段 Trace；`--json` 输出结构化结果；
 - TUI：`python -m acis tui`（9 个场景，含 3 个固定案例）；
-- API：`uvicorn acis.api.app:app --port 8000`，先设置 `ACIS_API_KEY`；`GET /health` 为公开健康检查，其余 API 路由需要 `X-API-Key`；
+- API：`uvicorn acis.api.app:app --port 8000`，先设置 `ACIS_API_KEY`；`GET /health` 为公开健康检查，Web 通过 `POST /session` 自动获得本地会话 Cookie，脚本/外部客户端继续使用 `X-API-Key`；
 - LLM Judge/Critic：设置 `AGRI_AI_JUDGE_*`（或 `DEEPSEEK_API_KEY` 等兼容变量），
   无 key/网络失败自动回退规则，并在 `judge_runtime.fallback_reason_code` 记录原因。
 
@@ -134,7 +147,7 @@ npm ci --prefix web
 npm --prefix web run dev
 ```
 
-打开 `http://127.0.0.1:5173`，在侧栏输入与 API 环境变量相同的 Key。Vite 将 `/health`、`/diagnose`、`/images` 和 `/decisions` 代理到本地 API；密钥只保存在当前页面内存，刷新后需重新输入。未配置模型时使用规则 Judge；固定案例会显示 `DEMO / FIXTURE MODE`，其报告仍由当前 API 实时生成。开发服务器与 API 分别按 `Ctrl+C` 停止。
+打开 `http://127.0.0.1:5173`，页面会自动建立本地会话，不再要求手动输入 API Key；Vite 将 `/health`、`/session`、`/diagnose`、`/images` 和 `/decisions` 代理到本地 API。会话使用 HttpOnly、SameSite=Strict 的签名 Cookie，12 小时后过期；`X-API-Key` 仍保留给脚本和外部客户端。未配置模型时使用规则 Judge；固定案例会显示 `DEMO / FIXTURE MODE`，其报告仍由当前 API 实时生成。开发服务器与 API 分别按 `Ctrl+C` 停止。
 
 ### Windows 本地一键启动
 
@@ -145,7 +158,7 @@ npm ci --prefix web
 npm --prefix web run build
 ```
 
-之后运行 `acis.bat local start`（或双击 `acis.bat` 后选择本地启动），脚本检查 Python、依赖导入与 `web/dist`，以 `127.0.0.1` 启动 FastAPI，健康检查成功后打开默认浏览器。运行 `acis.bat local stop`（或双击 `stop_acis.bat`）停止本启动器管理的进程。启动器不创建或覆盖虚拟环境、不写入 `.env`、不杀占用端口的进程；启停操作串行化，停止前校验 PID、可执行路径、启动时间、app-dir 与端口。日志位于 `logs/acis-local-*.out.log` 和 `logs/acis-local-*.err.log`。默认端口为 `8000`，可用 `$env:ACIS_LOCAL_PORT='8010'` 改端口；API Key 仍需在 Web 侧栏输入。日常启动不需要运行 Node/Vite。
+之后运行 `acis.bat local start`（或双击 `acis.bat` 后选择本地启动），脚本检查 Python、依赖导入与 `web/dist`，以 `127.0.0.1` 启动 FastAPI，健康检查成功后自动执行一次前后端自检（health → session → 受保护 API → 前端页面），通过后才打开默认浏览器。Docker 模式 `acis.bat start` 同样在健康检查后执行该自检。运行 `acis.bat local stop`（或双击 `stop_acis.bat`）停止本启动器管理的进程。启动器不创建或覆盖虚拟环境、不写入 `.env`、不杀占用端口的进程；启停操作串行化，停止前校验 PID、可执行路径、启动时间、app-dir 与端口。日志位于 `logs/acis-local-*.out.log` 和 `logs/acis-local-*.err.log`。默认端口为 `8000`，可用 `$env:ACIS_LOCAL_PORT='8010'` 改端口；浏览器自动建立本地会话，无需手动输入 Key。日常启动不需要运行 Node/Vite。
 
 ### Windows 统一入口 `acis.bat`
 
@@ -160,6 +173,8 @@ acis.bat stop               # docker compose down（保留数据卷）
 acis.bat local start        # 本地原生启动（127.0.0.1，健康检查后打开浏览器）
 acis.bat local stop         # 停止本地启动器管理的进程
 acis.bat local start 8010   # 自定义本地端口（等价写法：local start -Port 8010）
+acis.bat verify             # 全量验证：Ruff/pytest/Vitest/build/本地 E2E/Docker 全栈
+acis.bat verify fast        # 跳过 Docker 的全量验证
 acis.bat help               # 查看全部用法
 ```
 
@@ -176,7 +191,29 @@ npx --prefix web playwright install chromium
 npm --prefix web run test:e2e
 ```
 
-Playwright 会启动隔离的真实 FastAPI + Vue production build，执行 11 个 Chromium 场景；报告与截图写入新的 `reports/web-e2e-<run-id>/`，自定义 `ACIS_E2E_ARTIFACT_DIR` 时写入新建的 `run-*` 子目录。诊断案例运行真实 API 链路，但使用 rules Judge 与 memory RAG/KG；API 故障、空历史等场景使用显式浏览器网络拦截，不代表真实 LLM 或外部知识库效果。
+Playwright 会启动隔离的真实 FastAPI + Vue production build，执行 11 个 Chromium 场景；报告与截图写入新的 `reports/web-e2e-<run-id>/`，自定义 `ACIS_E2E_ARTIFACT_DIR` 时写入新建的 `run-*` 子目录。诊断案例运行真实 API 链路，但默认使用 rules Judge 与 memory RAG/KG；API 故障、空历史等场景使用显式浏览器网络拦截，不代表真实 LLM 或外部知识库效果。
+
+设置 `ACIS_E2E_EXTERNAL_BASE_URL`（配合 `ACIS_E2E_API_KEY`）可跳过本地 `webServer`，直接对已启动的 Docker API 运行同一套 E2E。
+
+### Docker 全栈真实后端验证
+
+Windows 下使用可重复脚本启动隔离的 API + Qdrant + Neo4j，初始化索引/图谱，断言真实后端实际命中，并对 Docker 内前端跑 E2E：
+
+```powershell
+# 一条命令跑完三层：Ruff/pytest/Vitest/build → 本地 E2E → Docker 全栈
+pwsh -File scripts/verify_all.ps1
+
+# 最小确定性图谱（快速回归）
+pwsh -File scripts/verify_full_stack.ps1
+
+# 导入真实 AgriKG 病害子集（约 1 分钟；会清空隔离卷中的验证图谱）
+pwsh -File scripts/verify_full_stack.ps1 -AgriKgDir data/Agriculture_KnowledgeGraph-master
+
+# 保留容器供人工检查
+pwsh -File scripts/verify_full_stack.ps1 -Keep
+```
+
+脚本默认使用 `18080/16333/17475/17687` 端口与独立项目名，证据写入 `results/fullstack-verify/<run-id>/summary.json`。验证项包括：Qdrant collection 与 points、Neo4j `:Disease`/`RELATION`、`AGRI_AI_RAG_BACKEND=qdrant` 与 `AGRI_AI_KG_BACKEND=neo4j` 显式后端、`report.knowledge_sources.kg.backend == "neo4j"`、RAG `success`（非 fallback）、`evidence/candidates/debate` 与完整 10 阶段 Trace，以及 Docker 前端 E2E。`scripts/verify_full_stack.py` 为同一流程的 CI/Linux 版本。
 
 Docker 生产模式会先构建 Vue 静态资源，再由 FastAPI 在同源根路径提供页面；不需要额外运行 Node 服务。
 ### Docker Compose
@@ -189,9 +226,9 @@ docker compose up --build -d
 docker compose ps
 ```
 
-API、Qdrant 和 Neo4j 默认仅绑定 `127.0.0.1`；健康检查 `/health` 可匿名访问，诊断及审计接口必须携带至少 32 个字符的 `X-API-Key`。SQLite 使用 `ACIS_API_DATA_DIR`（默认 `./data`），Qdrant 与 Neo4j 使用命名卷；`docker compose down` 保留数据，勿在需要保留数据时运行 `down -v`。已验收镜像为 Python `3.11.14-slim-bookworm`、Qdrant `v1.18.2` 和 Neo4j `2026.05.0-community`。
+API、Qdrant 和 Neo4j 默认仅绑定 `127.0.0.1`；健康检查 `/health` 可匿名访问，浏览器通过 `POST /session` 自动获得 HttpOnly 会话 Cookie，诊断及审计接口接受会话 Cookie 或至少 32 个字符的 `X-API-Key`。SQLite 使用 `ACIS_API_DATA_DIR`（默认 `./data`），Qdrant 与 Neo4j 使用命名卷；`docker compose down` 保留数据，勿在需要保留数据时运行 `down -v`。已验收镜像为 Python `3.11.14-slim-bookworm`、Qdrant `v1.18.2` 和 Neo4j `2026.05.0-community`。
 
-旧版本曾在代码中公开 Neo4j 凭据，应按泄露处理：仍在使用的数据库必须先轮换其数据库密码，再更新本地 `.env`。`NEO4J_AUTH` 只初始化新卷的密码，不会轮换已有卷；部署到既有卷前，确认 `NEO4J_PASSWORD` 与数据库当前密码一致。升级前备份数据卷；不要提交 `.env` 或将本机端口改绑到公网；公网部署还需经受控 HTTPS 反向代理。
+旧版本曾在代码中公开 Neo4j 凭据，应按泄露处理：仍在使用的数据库必须先轮换其数据库密码，再更新本地 `.env`。`NEO4J_AUTH` 只初始化新卷的密码，不会轮换已有卷；部署到既有卷前，确认 `NEO4J_PASSWORD` 与数据库当前密码一致。升级前备份数据卷；不要提交 `.env` 或将本机端口改绑到公网；公网部署还需经受控 HTTPS 反向代理。浏览器自动会话面向本机同源使用；公网部署必须额外限制来源与访问控制，脚本/外部客户端继续使用 `X-API-Key`。
 
 依赖锁 `requirements-lock.txt` 由 **Windows + Python 3.13.3 + 当前 `.venv`** 的
 `pip freeze` 生成，包含平台相关包；它不是跨平台锁，其他平台请用 `requirements.txt`
@@ -248,11 +285,11 @@ KG参照疾病：番茄叶霉病、番茄早疫病；未触发KG硬约束否决�
 
 | 项目 | 结果 | 说明 |
 |---|---|---|
-| 测试套件 | 34 个测试文件 / **409 passed + 2 module-level skip** | 包化重构后 `pytest -q` 实测；含 2 个显式 skip |
-| 全量 pytest（Windows + Python 3.13.3） | **409 passed / 2 skipped / 1 warning**，323.77s，exit 0 | 两个 skip 因仓库外 Phase 4 harness 缺失；剩余 warning 为 Starlette TestClient 弃用提示（Qdrant 探测告警已消除） |
-| 交付诊断测试 | **40 passed** | `tests/test_delivery_cases_v1.py` + `tests/test_delivery_contract.py`；包含实际诊断输出与 Trace 断言 |
-| Vue 前端 | **11 passed**；Node.js 22 LTS（≥22.12）下 `npm run build` 通过 | Vitest 5.1.1；build 同时运行 Vue 与 Playwright E2E TypeScript 检查及 Vite production build |
-| Vue 浏览器 E2E | **11 passed / 0 failed / 0 skipped** | Chromium + FastAPI + Vue production build；诊断使用 rules Judge / memory RAG-KG，受控故障由浏览器 route 注入；截图和 JSON 在 `reports/web-e2e-*/` |
+| 测试套件 | 36 个测试文件 / **433 passed + 2 module-level skip** | `pytest -q` 实测（含 `tests/test_cli_doctor.py`）；含 2 个显式 skip |
+| 全量 pytest（Windows + Python 3.13.3） | **433 passed / 2 skipped / 1 warning**，100.90s，exit 0 | 两个 skip 因仓库外 Phase 4 harness 缺失；剩余 warning 为 Starlette TestClient 弃用提示（Qdrant 探测告警已消除） |
+| 交付诊断测试 | **42 passed** | `tests/test_delivery_cases_v1.py` + `tests/test_delivery_contract.py`；包含实际诊断输出、Trace、会话 Cookie 与鉴权断言 |
+| Vue 前端 | **12 passed**；Node.js 22 LTS（≥22.12）下 `npm run build` 通过 | Vitest 5.1.1；build 同时运行 Vue 与 Playwright E2E TypeScript 检查及 Vite production build |
+| Vue 浏览器 E2E | **11 passed / 0 failed / 0 skipped** | Chromium + FastAPI + Vue production build；页面自动建立本地会话，无需手填 API Key |
 | Web 依赖审计 | production 依赖 **0 项**；开发依赖 **0 项** | `npm audit --registry=https://registry.npmjs.org/`；Vite 7.3.8 + Vitest 5.1.1，并对 `glob` / `minimatch` 使用修复版 override |
 | Rich TUI 固定案例 | **3/3 完成** | 菜单 7–9；实际报告均落入隔离 SQLite smoke DB |
 | Compose 配置 | **通过**：`docker compose config --quiet` | 仅以进程级非密钥占位值做静态解析；未启动、停止或修改容器与数据卷 |

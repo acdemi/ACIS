@@ -23,8 +23,8 @@ ablation statistics table appended to the ablation ``REPORT.md``.
 
 Usage from the repo root::
 
-    python -m benchmarks.capability_matrix
-    python -m benchmarks.capability_matrix --ablation-dir results/ablation/enriched/<ts>
+    python -m acis.evaluation.benchmarks.capability_matrix
+    python -m acis.evaluation.benchmarks.capability_matrix --ablation-dir results/ablation/enriched/<ts>
 """
 
 from __future__ import annotations

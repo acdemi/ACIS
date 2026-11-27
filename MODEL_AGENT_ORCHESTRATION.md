@@ -1,5 +1,7 @@
 # 小模型与 Agent 编排方案
 
+> 文中"小模型/Chronos/LSTM"为规划，未实现；现行约束见根目录 `AGENTS.md`。
+
 > 状态说明（2026-10-24）：本文是设计说明，不是完整实现清单。当前公开仓库实现的是
 > 文本诊断 MVP 子集：视觉默认 mock（可选模型但未验证真实效果）、传感器/天气为模拟数据、
 > ToolRouter 只生成请求不执行工具、LLM Judge 为可选增强。生产/田间/全量测试未验证。
@@ -105,7 +107,7 @@ flowchart TD
 
 ```powershell
 python -m acis --llm-judge "温室A番茄叶片黄斑，叶背有灰色霉层，如何处理？"
-python evals/smoke_eval.py
+python -m acis.evaluation.evals.smoke_eval
 ```
 
 
@@ -143,7 +145,7 @@ KG 环境变量：
 - `AGRI_AI_KG_BACKEND`：默认 `auto`，可选 `auto|neo4j|memory`
 - `NEO4J_URI` / `NEO4J_USER` / `NEO4J_PASSWORD`：默认 `bolt://localhost:7687` / `neo4j` / `neo4j`
 
-> 真实图谱需先用 `agri-agent-mvp/scripts/import_agrikg.py` 导入 AgriKG；未导入时 `python -m acis.knowledge.kg.adapter --status` 显示 `effective_backend=memory`，系统照常离线运行。
+> 真实图谱需先用 `scripts/import_agrikg.py` 导入 AgriKG；未导入时 `python -m acis.knowledge.kg.adapter --status` 显示 `effective_backend=memory`，系统照常离线运行。
 
 验证命令：
 
@@ -156,20 +158,20 @@ python -m acis --json "温室A番茄叶片黄斑，叶背有灰色霉层，如�
 
 ## Critic 反驳轮次（debate → critic → judge）
 
-主图在 debate 与 judge 之间新增 `critic` 节点（`debate/critic.py`），实现"争论 → 反驳 → 再裁决"闭环：
+主图在 debate 与 judge 之间新增 `critic` 节点（`acis/reasoning/debate/critic.py`），实现"争论 → 反驳 → 再裁决"闭环：
 
 1. `DebateEngine` 报告冲突时，`CriticEngine` 执行一轮确定性反驳：识别对立双方（如"气象建议灌溉" vs "棚内湿度偏高/病害风险"），依据传感器读数 + 症状强度衡量证据。
 2. 对较弱一方置信度降权（如气象Agent 0.72→0.43）并写入 `DebateResult.critic`；无法判定胜负时升级人工复核。
 3. Judge 据此调整融合与 `need_human_review`，`format_decision` 透出【Critic 反驳轮次】。
 4. 无冲突时 Critic 为空操作，冲突-free 的运行行为完全不变（最小扰动）。
 5. 可选 LLM 模式（`--llm-critic`）：用 DeepSeek 对冲突做结构化反驳裁决（输出 winner/loser/resolution/adjustments），据此调整置信度；无 key 或调用失败时自动回退规则模式。`AGRI_AI_CRITIC_MODEL` 可指定模型，默认 `deepseek-chat`。
-6. 多轮反驳：LLC 模式下若某轮 `escalate=true` 且未达 `max_rounds`（默认 2），会带上一轮结论再裁决一轮，最终仍无法判定才升级人工复核；每轮结果记入 `DebateResult.critic.rounds_log`。
+6. 多轮反驳：LLM 模式下若某轮 `escalate=true` 且未达 `max_rounds`（默认 2），会带上一轮结论再裁决一轮，最终仍无法判定才升级人工复核；每轮结果记入 `DebateResult.critic.rounds_log`。
 
 验证命令：
 
 ```powershell
-python evals/smoke_eval.py      # 3 套回归
-python evals/fixture_eval.py    # 12 个确定性场景（crop/intent/病害 断言）
+python -m acis.evaluation.evals.smoke_eval      # 3 套回归
+python -m acis.evaluation.evals.fixture_eval    # 12 个确定性场景（crop/intent/病害 断言）
 ```
 
 ## 目录收编
@@ -178,4 +180,4 @@ AgriKG 相关代码已收编进主项目：`acis/knowledge/kg/mcp_server.py`（M
 
 ## 支持作物
 
-当前重点支持 **番茄 / 甜菜 / 棉花** 三种作物：`DISEASE_DB` 内置番茄叶霉病/早疫病、甜菜褐斑病/根腐病、棉花黄萎病/枯萎病；`FARMING_GUIDE` 与 `_extract_crop` 同步覆盖。真实 AgriKG（Neo4j）还会为这些作物补充更多病害实体与关系三元组。
+`DISEASE_DB`（`acis/knowledge/rag/knowledge_base.py`）覆盖 **6 种作物**：番茄（叶霉病/早疫病）、黄瓜（霜霉病）、甜菜（褐斑病/根腐病）、棉花（黄萎病/枯萎病）、玉米（大斑病/灰斑病）、小麦（条锈病/叶锈病）；`FARMING_GUIDE` 与 `_extract_crop` 同步覆盖。真实 AgriKG（Neo4j）还会为这些作物补充更多病害实体与关系三元组。

@@ -303,7 +303,7 @@ def main():
         label_diseases_and_pests(session)
         verify(session)
     driver.close()
-    print("\n✓ 导入完成！现在可运行 knowledge_graph_mcp.py 测试。")
+    print("\n✓ 导入完成！现在可运行 python -m acis.knowledge.kg.adapter --status 验证图谱。")
 
 
 if __name__ == "__main__":

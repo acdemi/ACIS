@@ -31,7 +31,7 @@ mcp = FastMCP("agri-knowledge-graph")
 
 # ============================================================
 # 备用数据（Neo4j 不可用时使用）
-# 与 knowledge_mcp_server.py 的 DISEASE_DB 结构一致
+# 与 acis/knowledge/rag/knowledge_base.py 的 DISEASE_DB 结构一致
 # ============================================================
 
 FALLBACK_DISEASES = {

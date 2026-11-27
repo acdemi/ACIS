@@ -80,26 +80,28 @@ runner 运行时为每个 case 计算 7 种能力分数（0/1），输出到 `me
 
 ## 使用方式
 
+`--dataset benchmarks.datasets.<name>` 是 `evals/config.py` 中 `_LEGACY_MODULE_PREFIXES` 维护的历史别名，仍然有效。
+
 ```powershell
 # 难度分层 / 能力套件 / 扩展挑战集，统一入口
-python evals/runner.py --dataset benchmarks.datasets.easy
-python evals/runner.py --dataset benchmarks.datasets.enriched
-python evals/runner.py --suite planning        # 能力套件快捷方式
-python evals/runner.py --suite all             # 运行全部能力套件
+python -m acis.evaluation.evals.runner --dataset benchmarks.datasets.easy
+python -m acis.evaluation.evals.runner --dataset benchmarks.datasets.enriched
+python -m acis.evaluation.evals.runner --suite planning        # 能力套件快捷方式
+python -m acis.evaluation.evals.runner --suite all             # 运行全部能力套件
 
 # 消融（Sprint 04 / 04.5）
-python evals/ablation.py --dataset benchmarks.datasets.enriched
-python evals/ablation.py --suite planning
+python -m acis.evaluation.evals.ablation --dataset benchmarks.datasets.enriched
+python -m acis.evaluation.evals.ablation --suite planning
 
 # 自动生成文档（CAPABILITY_MATRIX / COVERAGE / CAPABILITY_COVERAGE / CONSISTENCY_REPORT）
-python -m benchmarks.capability_matrix
+python -m acis.evaluation.benchmarks.capability_matrix
 
 # 为一次消融运行追加按 challenge_type / capability 分组的模块贡献统计
-python -m benchmarks.capability_matrix --ablation-dir results/ablation/enriched/<timestamp>
+python -m acis.evaluation.benchmarks.capability_matrix --ablation-dir results/ablation/enriched/<timestamp>
 ```
 
 ## 验证约定
 
-- 所有新增代码必须通过 `pytest`（当前 189）、`ruff`、`mypy`。
+- 所有新增代码必须通过 `pytest`（当前 433 passed / 2 skipped）、`ruff`；`mypy` 无配置、非门禁。
 - 所有 JSON 数据集文件为只读基线（Sprint 04.5B 后冻结），修改需架构评审批准。
 - `CAPABILITY_*` 与 `COVERAGE.md` 由 `capability_matrix.py` 自动生成，禁止手写编辑。

@@ -5,10 +5,9 @@ phase: Architecture Freeze
 version: 1.0
 status: Active
 based_on:
-  - IMPLEMENTATION_PLAN.md
-  - RFC-000 ~ RFC-010
-  - ACIS.md
-last_updated: 2026-07-10
+  - docs/rfc/RFC001-System Architecture.md
+  - docs/archive/rfc/RFC-002 ~ RFC-010（历史 RFC，已归档）
+last_updated: 2026-11-27
 ---
 
 # ACIS Architecture Decisions（ADR）
@@ -161,7 +160,7 @@ RFC-001 同时存在"Executive Intelligence Layer"（规划/协调）与"Executi
 
 - **状态**：Accepted（2026-10-24 实施并验证；置信度链路达成判据，accuracy 提升另立课题）
 - **日期**：2026-10-23
-- **相关**：`agents/judge_agent.py`、`utils/confidence_calibration.py`、`decision_semantics.py`、`reports/phase6_baseline_20261023/baseline_analysis.md`
+- **相关**：`acis/agents/judge_agent.py`、`acis/utils/confidence_calibration.py`、`acis/core/decision.py`、`reports/phase6_baseline_20261023/baseline_analysis.md`
 
 ### Problem
 
@@ -225,9 +224,9 @@ RFC-001 同时存在"Executive Intelligence Layer"（规划/协调）与"Executi
 
 ### Impact
 
-- 解冻范围：`agents/judge_agent.py`、`utils/confidence_calibration.py`、
-  `utils/judge_runtime.py`（如需新增信号）、`decision_semantics.py`、
-  `evals/metrics.py`（ECE/相关度指标）；其余冻结模块不改。
+- 解冻范围：`acis/agents/judge_agent.py`、`acis/utils/confidence_calibration.py`、
+  `acis/utils/judge_runtime.py`（如需新增信号）、`acis/core/decision.py`、
+  `acis/evaluation/evals/metrics.py`（ECE/相关度指标）；其余冻结模块不改。
 - 单次运行成本不增加（同一 Judge 调用次数，仅聚合逻辑变化）；
   校准拟合需要一次性带标签数据。
 - 与 ADR-001 兼容：RFC 文本修订仍延后，ADR-005 只约束实现层。

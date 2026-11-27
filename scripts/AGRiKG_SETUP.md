@@ -27,7 +27,7 @@ pest.json / pesticide.json / relations.json` 这样的结构化文件——**这
 ```
 
 > AgriKG **没有**结构化的「温度/湿度/症状/病原/农药」字段，这些信息以自然语言形式存在于
-> `detail` 与 `baseInfoKeyList/baseInfoValueList` 中。`knowledge_graph_mcp.py` 已据此重写查询逻辑。
+> `detail` 与 `baseInfoKeyList/baseInfoValueList` 中。`acis/knowledge/kg/mcp_server.py` 的查询逻辑已据此实现。
 
 ## 一、环境准备（Windows）
 
@@ -128,13 +128,13 @@ Neo4j 不可用时，MCP 自动降级到内置的 `FALLBACK_DISEASES` 硬编码�
 | `scripts/AGRiKG_SETUP.md` | 本文档 |
 | `data/Agriculture_KnowledgeGraph-master/` | AgriKG 仓库数据（git clone / 解压得到） |
 
-## 六、过渡策略
+## 六、实现现状与后续计划
 
-```
-当前：knowledge_mcp_server.py（硬编码 JSON）
-         ↓
-第一阶段：knowledge_graph_mcp.py（Neo4j 优先，失败时自动降级到硬编码）  ← 本集成
-         ↓
-第二阶段：完全依赖 Neo4j，弃用 hardcoded 降级；并将 kg_adapter.py 的
-         query_kg() 接到真实图谱（替换 rag.knowledge_base.DISEASE_DB）
-```
+已实现（当前代码）：
+
+- `acis/knowledge/kg/mcp_server.py`：基于 Neo4j 的知识图谱 MCP Server，Neo4j 不可用时降级到内置 `FALLBACK_DISEASES`。
+- `acis/knowledge/kg/adapter.py`：Judge 的混合 KG 检索门面（`query_kg()`），Neo4j 优先，`acis/knowledge/rag/knowledge_base.py` 的 `DISEASE_DB` 兜底。
+
+计划（未实现）：
+
+- 完全依赖 Neo4j、弃用 `DISEASE_DB` 兜底，让 `adapter.query_kg()` 只查询真实图谱。
