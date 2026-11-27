@@ -11,8 +11,8 @@ radar data, findings, recommendations) is written to
 
 Usage from the repo root::
 
-    python evals/ablation.py --dataset benchmarks.datasets.easy
-    python evals/ablation.py --dataset evals.fixtures --combo all_on --combo no_memory
+    python -m acis.evaluation.evals.ablation --dataset benchmarks.datasets.easy
+    python -m acis.evaluation.evals.ablation --dataset evals.fixtures --combo all_on --combo no_memory
 
 The runner itself is reused unchanged: each combo maps onto an
 :class:`evals.config.EvalConfig` and is executed by
@@ -28,6 +28,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+from acis.config import load_env
 from acis.evaluation.benchmarks.loader import CAPABILITY_SUITES, suite_dataset_path
 from acis.evaluation.evals.config import AblationConfig, EvalConfig
 from acis.evaluation.evals.report import AblationResult, write_ablation_report
@@ -140,6 +141,7 @@ def combo_config(
     seed: int,
     max_cases: int | None = None,
     use_langgraph: bool = True,
+    save_traces: bool = False,
 ) -> EvalConfig:
     """Map an ablation combo onto the EvalConfig the runner understands."""
     return EvalConfig(
@@ -154,6 +156,7 @@ def combo_config(
         seed=seed,
         max_cases=max_cases,
         use_langgraph=use_langgraph,
+        save_traces=save_traces,
     )
 
 
@@ -180,8 +183,11 @@ def run_ablation(config: AblationConfig) -> AblationRunResult:
             seed=config.seed,
             max_cases=config.max_cases,
             use_langgraph=config.use_langgraph,
+            save_traces=config.save_traces,
         )
         result = run_evaluation(eval_config)
+        actual_lg = result.aggregate.get("use_langgraph")
+        actual_jm = str(result.aggregate.get("judge_mode") or "")
         combo_results.append(
             AblationResult(
                 combo_name=combo.name,
@@ -190,6 +196,8 @@ def run_ablation(config: AblationConfig) -> AblationRunResult:
                 aggregate=result.aggregate,
                 rows=result.rows,
                 combo_dir=combo_dir,
+                use_langgraph=actual_lg if isinstance(actual_lg, (bool, str)) else None,
+                judge_mode=actual_jm,
             )
         )
     report_path = write_ablation_report(
@@ -242,6 +250,11 @@ def build_parser() -> argparse.ArgumentParser:
         choices=combo_names(),
         help="run only these combos (repeatable; default: all)",
     )
+    parser.add_argument(
+        "--save-traces",
+        action="store_true",
+        help="save each case Trace under <output-dir>/<timestamp>/<combo>/traces/",
+    )
     return parser
 
 
@@ -258,6 +271,7 @@ def config_from_args(args: argparse.Namespace) -> AblationConfig:
         max_cases=args.max_cases,
         use_langgraph=not args.rules_only,
         combos=tuple(args.combo) if args.combo else (),
+        save_traces=args.save_traces,
     )
 
 
@@ -273,6 +287,7 @@ def _report_run(result: AblationRunResult) -> None:
 
 
 def main() -> None:
+    load_env()
     args = build_parser().parse_args()
     if args.suite == "all":
         for suite in CAPABILITY_SUITES:

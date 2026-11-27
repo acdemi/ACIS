@@ -248,3 +248,76 @@ def test_run_ablation_selected_combos(tmp_path: Path) -> None:
     assert not (run_dir / "no_memory").exists()
 
 
+def test_ablation_artifacts_record_runtime_modes(tmp_path: Path) -> None:
+    import csv
+
+    config = AblationConfig(
+        dataset="evals.fixtures",
+        output_dir=str(tmp_path),
+        combos=("all_on",),
+        max_cases=1,
+        use_langgraph=False,
+        save_traces=True,
+    )
+    result = run_ablation(config)
+    combo_dir = result.combo_results[0].combo_dir
+    assert (combo_dir / "traces").is_dir()
+    assert list((combo_dir / "traces").glob("*.json"))
+
+    with (combo_dir / "metrics.csv").open("r", encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert rows[0]["judge_mode"] == "rules"
+    assert rows[0]["use_langgraph"] == "False"
+    assert rows[-1]["judge_mode"] == "rules"
+    assert rows[-1]["use_langgraph"] == "False"
+
+    report_text = result.report_path.read_text(encoding="utf-8")
+    assert "- LangGraph (actual): `False`" in report_text
+    assert "- Judge Mode (actual): `rules`" in report_text
+    assert "| all_on | 全开基线：所有认知模块启用 | False | rules |" in report_text
+
+
+def test_write_ablation_report_reflects_fallback_and_mixed_modes(tmp_path: Path) -> None:
+    from acis.evaluation.evals.metrics import compute_trace_metrics
+    from acis.observability.trace.types import Trace, TraceEvent
+
+    fallback_trace = Trace(trace_id="t-fb", timestamp="2026-01-01T00:00:00Z")
+    fallback_trace.append(
+        TraceEvent(
+            stage="judge",
+            timestamp="2026-01-01T00:00:01Z",
+            payload={
+                "decision": "叶霉病",
+                "confidence": 0.8,
+                "judge_mode": "rules",
+                "judge_analysis": {
+                    "judge_runtime": {"outcome": "fallback"},
+                    "orchestration_runtime": {"mode": "rules_fallback"},
+                },
+            },
+        )
+    )
+    row = compute_trace_metrics(
+        fallback_trace,
+        case_id="c1",
+        expected="叶霉病",
+        use_langgraph=True,
+    )
+    assert row.judge_mode == "rules(fallback)"
+    assert row.use_langgraph is False
+
+    res = AblationResult(
+        combo_name="all_on",
+        description="基线",
+        toggles=_full_toggles(),
+        aggregate={},
+        rows=[row],
+        combo_dir=tmp_path / "all_on",
+    )
+    report_path = write_ablation_report([res], tmp_path, dataset="synthetic")
+    text = report_path.read_text(encoding="utf-8")
+    assert "- LangGraph (actual): `False`" in text
+    assert "- Judge Mode (actual): `rules(fallback)`" in text
+    assert "| all_on | 基线 | False | rules(fallback) |" in text
+
+

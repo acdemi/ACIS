@@ -106,6 +106,7 @@ class AblationConfig:
     max_cases: int | None = None
     use_langgraph: bool = True
     combos: tuple[str, ...] = ()
+    save_traces: bool = False
 
 
 def load_dataset(source: str | None = None) -> list[EvalCase]:

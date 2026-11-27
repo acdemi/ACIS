@@ -1,7 +1,7 @@
 """Lightweight smoke evaluation for the Agri AI orchestrator.
 
 Run from repo root:
-    python evals/smoke_eval.py
+    python -m acis.evaluation.evals.smoke_eval
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ import argparse
 import os
 from pathlib import Path
 
+from acis.config import load_env
 from acis.core.orchestrator import AgentOrchestrator, DecisionOutput
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -57,6 +58,7 @@ def run_suite(use_langgraph: bool, use_llm_judge: bool = False) -> None:
 
 
 def main() -> None:
+    load_env()
     os.environ.setdefault("AGRI_AI_DB_PATH", str(ROOT / "data" / "eval.db"))
     parser = argparse.ArgumentParser(description="Agri AI orchestrator smoke evaluation")
     parser.add_argument(

@@ -23,6 +23,8 @@ from acis.evaluation.evals.metrics import (
     CaseMetrics,
     aggregate_capability_scores,
     aggregate_metrics,
+    summarize_judge_modes,
+    summarize_use_langgraph,
 )
 
 #: Per-capability score columns appended to the metrics CSV.
@@ -46,6 +48,8 @@ CSV_FIELDS = [
     "counterfactual_count",
     "collective_omission_count",
     "judge_total_tokens",
+    "judge_mode",
+    "use_langgraph",
     *CAPABILITY_SCORE_COLUMNS,
 ]
 
@@ -82,7 +86,8 @@ def write_summary_markdown(
         f"- Generated: {timestamp}",
         f"- Dataset: `{config.dataset}` ({aggregate.get('cases', 0)} cases)",
         f"- Seed: {config.seed}",
-        f"- LangGraph: {'on' if config.use_langgraph else 'off'}",
+        f"- LangGraph: {'on' if config.use_langgraph else 'off'} (actual: {aggregate.get('use_langgraph') if aggregate.get('use_langgraph') is not None else 'unknown'})",
+        f"- Judge Mode: {aggregate.get('judge_mode') or 'unknown'}",
         "",
         "## Configuration",
         "",
@@ -168,6 +173,8 @@ def _row_dict(row: CaseMetrics) -> dict[str, Any]:
         "counterfactual_count": row.counterfactual_count,
         "collective_omission_count": row.collective_omission_count,
         "judge_total_tokens": row.judge_total_tokens,
+        "judge_mode": row.judge_mode,
+        "use_langgraph": _cell(row.use_langgraph),
     }
     for column, capability in zip(CAPABILITY_SCORE_COLUMNS, ALL_CAPABILITIES):
         values[column] = _cell(row.capability_scores.get(capability.value))
@@ -191,6 +198,8 @@ def _aggregate_row(aggregate: dict[str, float | int | None]) -> dict[str, Any]:
         "counterfactual_count": aggregate.get("counterfactual_count") or 0,
         "collective_omission_count": aggregate.get("collective_omission_count") or 0,
         "judge_total_tokens": aggregate.get("judge_total_tokens") or 0,
+        "judge_mode": aggregate.get("judge_mode") or "",
+        "use_langgraph": _cell(aggregate.get("use_langgraph")),
     }
 
 
@@ -287,6 +296,8 @@ class AblationResult:
     aggregate: dict[str, float | int | None]
     rows: list[CaseMetrics]
     combo_dir: Path
+    use_langgraph: bool | str | None = None
+    judge_mode: str = ""
 
 
 def compute_ablation_metrics(rows: list[CaseMetrics]) -> dict[str, float | int | None]:
@@ -340,17 +351,20 @@ def write_ablation_report(
     values = {r.combo_name: compute_ablation_metrics(r.rows) for r in results}
 
     timestamp = generated_at or datetime.now(timezone.utc).isoformat(timespec="seconds")
+    run_langgraph, run_judge_mode = _summarize_ablation_runtime(results)
     lines: list[str] = [
         "# ACIS Ablation Report",
         "",
         f"- Generated: {timestamp}",
         f"- Dataset: `{dataset}`",
         f"- Combos: {len(results)}（baseline: `{baseline.combo_name}`）",
+        f"- LangGraph (actual): `{run_langgraph}`",
+        f"- Judge Mode (actual): `{run_judge_mode}`",
         "",
         "## 配置矩阵",
         "",
-        "| combo | description | planner | debate | critic | memory | tool_router | counterfactual |",
-        "|---|---|---|---|---|---|---|---|",
+        "| combo | description | use_langgraph | judge_mode | planner | debate | critic | memory | tool_router | counterfactual |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for result in results:
         lines.append(_config_row(result))
@@ -417,10 +431,40 @@ def write_ablation_report(
 # ---------------------------------------------------------------------------
 
 
+def _result_use_langgraph(result: AblationResult) -> bool | str | None:
+    if result.use_langgraph is not None:
+        return result.use_langgraph
+    if "use_langgraph" in result.aggregate and result.aggregate["use_langgraph"] is not None:
+        return result.aggregate["use_langgraph"]  # type: ignore[return-value]
+    return summarize_use_langgraph(result.rows)
+
+
+def _result_judge_mode(result: AblationResult) -> str:
+    if result.judge_mode:
+        return result.judge_mode
+    agg_mode = result.aggregate.get("judge_mode")
+    if isinstance(agg_mode, str) and agg_mode:
+        return agg_mode
+    return summarize_judge_modes(result.rows)
+
+
+def _summarize_ablation_runtime(results: list[AblationResult]) -> tuple[str, str]:
+    lg_values = {str(_result_use_langgraph(r)) for r in results if _result_use_langgraph(r) is not None}
+    jm_values = {_result_judge_mode(r) for r in results if _result_judge_mode(r)}
+    lg_summary = next(iter(lg_values)) if len(lg_values) == 1 else (", ".join(sorted(lg_values)) if lg_values else "unknown")
+    jm_summary = next(iter(jm_values)) if len(jm_values) == 1 else (", ".join(sorted(jm_values)) if jm_values else "unknown")
+    return lg_summary, jm_summary
+
+
 def _config_row(result: AblationResult) -> str:
-    return "| {name} | {desc} | {planner} | {debate} | {critic} | {memory} | {tool} | {cf} |".format(
+    lg_val = _result_use_langgraph(result)
+    lg_str = "unknown" if lg_val is None else str(lg_val)
+    jm_str = _result_judge_mode(result) or "unknown"
+    return "| {name} | {desc} | {lg} | {jm} | {planner} | {debate} | {critic} | {memory} | {tool} | {cf} |".format(
         name=result.combo_name,
         desc=result.description,
+        lg=lg_str,
+        jm=jm_str,
         planner=_fmt_toggle(result.toggles.get("planner_on", True)),
         debate=_fmt_toggle(result.toggles.get("debate_on", True)),
         critic=_fmt_toggle(result.toggles.get("critic_on", True)),

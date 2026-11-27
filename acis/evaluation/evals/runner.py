@@ -18,8 +18,8 @@ before the debate, critic, judge, or Trace sees them.
 
 Usage from the repo root::
 
-    python evals/runner.py --dataset evals.fixtures
-    python evals/runner.py --dataset benchmarks.datasets.easy --save-traces
+    python -m acis.evaluation.evals.runner --dataset evals.fixtures
+    python -m acis.evaluation.evals.runner --dataset benchmarks.datasets.easy --save-traces
 
 Toggles are honored without touching frozen modules: planner uses the
 existing ``ACIS_ENABLE_PLANNER`` env switch, tool_router is disabled by
@@ -37,6 +37,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from acis.config import load_env
 from acis.core.orchestrator import AgentOrchestrator
 from acis.core.types import AgentOutput, DebateResult
 from acis.evaluation.benchmarks.loader import CAPABILITY_SUITES, suite_dataset_path
@@ -214,6 +215,7 @@ def _run_case(
         if trace is None:
             raise RuntimeError(f"case {case.id}: orchestrator produced no Trace")
         capability_scores = compute_capability_scores(trace, case)
+        actual_use_langgraph = bool(orchestrator._compiled_graph is not None)
         metrics = compute_trace_metrics(
             trace,
             case_id=case.id,
@@ -221,6 +223,7 @@ def _run_case(
             expected=case.ground_truth,
             debate_on=config.debate_on,
             capability_scores=capability_scores,
+            use_langgraph=actual_use_langgraph,
         )
         return metrics, trace
     finally:
@@ -361,6 +364,7 @@ def _report_run(result: EvaluationResult) -> None:
 
 
 def main() -> None:
+    load_env()
     args = build_parser().parse_args()
     if args.suite == "all":
         base = config_from_args(args)

@@ -1,7 +1,7 @@
 """Run the fixed fixture set through the orchestrator and assert invariants.
 
 Run from repo root:
-    python evals/fixture_eval.py
+    python -m acis.evaluation.evals.fixture_eval
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ import os
 import random
 from pathlib import Path
 
+from acis.config import load_env
 from acis.core.orchestrator import AgentOrchestrator, build_context
 from acis.evaluation.evals.fixtures import FIXTURES
 from acis.reasoning.rule_engine import sensor_anomaly
@@ -72,6 +73,7 @@ def run_fixture(orchestrator: AgentOrchestrator, fx: dict) -> None:
 
 
 def main() -> None:
+    load_env()
     os.environ.setdefault("AGRI_AI_DB_PATH", str(ROOT / "data" / "eval.db"))
     orchestrator = AgentOrchestrator(use_langgraph=True)
     print(f"running {len(FIXTURES)} fixtures (langgraph + critic)...")

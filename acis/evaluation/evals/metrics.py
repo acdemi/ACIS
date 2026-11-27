@@ -44,6 +44,8 @@ class CaseMetrics:
     collective_omission_count: int
     capability_scores: dict[str, float] = field(default_factory=dict)
     judge_total_tokens: int = 0
+    judge_mode: str = ""
+    use_langgraph: bool | None = None
 
 
 def compute_trace_metrics(
@@ -54,6 +56,7 @@ def compute_trace_metrics(
     expected: str | None = None,
     debate_on: bool = True,
     capability_scores: dict[str, float] | None = None,
+    use_langgraph: bool | None = None,
 ) -> CaseMetrics:
     """Derive one case's metrics from its unified Trace."""
     judge = _judge_payload(trace)
@@ -64,6 +67,8 @@ def compute_trace_metrics(
     tool_requests = int(tool_router.get("requests", 0))
     token_usage = judge.get("token_usage") or {}
     decision = str(judge.get("decision", "")) if judge_present else ""
+    judge_mode = _extract_judge_mode(judge) if judge_present else ""
+    actual_use_langgraph = _resolve_use_langgraph(judge, use_langgraph)
     confidence_value = judge.get("confidence")
     if judge_present and confidence_value is not None:
         confidence = validate_confidence(
@@ -89,6 +94,8 @@ def compute_trace_metrics(
         collective_omission_count=_collective_omission_count(trace),
         capability_scores=dict(capability_scores or {}),
         judge_total_tokens=int(token_usage.get("judge_total_tokens", 0)),
+        judge_mode=judge_mode,
+        use_langgraph=actual_use_langgraph,
     )
 
 
@@ -119,6 +126,8 @@ def aggregate_metrics(rows: list[CaseMetrics]) -> dict[str, float | int | None]:
             row.collective_omission_count for row in rows
         ),
         "judge_total_tokens": sum(row.judge_total_tokens for row in rows),
+        "judge_mode": summarize_judge_modes(rows),
+        "use_langgraph": summarize_use_langgraph(rows),
     }
 
 
@@ -205,6 +214,48 @@ def _collective_omission_count(trace: Trace) -> int:
     judge = _judge_payload(trace)
     omission = judge.get("judge_analysis", {}).get("collective_omission", {})
     return len(omission.get("ignored_candidates", []))
+
+
+def summarize_judge_modes(rows: list[CaseMetrics]) -> str:
+    """Summarize actual judge modes across rows (preserving fallback info)."""
+    counts: dict[str, int] = {}
+    for row in rows:
+        mode = row.judge_mode.strip()
+        if mode:
+            counts[mode] = counts.get(mode, 0) + 1
+    if not counts:
+        return ""
+    if len(counts) == 1:
+        return next(iter(counts))
+    return ",".join(f"{mode}:{counts[mode]}" for mode in sorted(counts))
+
+
+def summarize_use_langgraph(rows: list[CaseMetrics]) -> bool | str | None:
+    """Summarize actual LangGraph execution state across rows."""
+    values = {row.use_langgraph for row in rows if row.use_langgraph is not None}
+    if not values:
+        return None
+    if len(values) == 1:
+        return next(iter(values))
+    return "mixed"
+
+
+def _extract_judge_mode(judge: dict[str, Any]) -> str:
+    mode = str(judge.get("judge_mode", "") or "")
+    runtime = judge.get("judge_analysis", {}).get("judge_runtime", {})
+    if mode == "rules" and isinstance(runtime, dict) and runtime.get("outcome") == "fallback":
+        return "rules(fallback)"
+    return mode
+
+
+def _resolve_use_langgraph(
+    judge: dict[str, Any],
+    configured: bool | None,
+) -> bool | None:
+    orch_runtime = judge.get("judge_analysis", {}).get("orchestration_runtime", {})
+    if isinstance(orch_runtime, dict) and orch_runtime.get("mode") == "rules_fallback":
+        return False
+    return configured
 
 
 def _mean(values: list[float]) -> float | None:
