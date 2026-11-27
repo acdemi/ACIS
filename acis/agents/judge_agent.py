@@ -338,6 +338,13 @@ class JudgeAgent:
         vetoed = consistency["vetoed"]
         if context.intent == "irrigate" and meteorology:
             decision = meteorology.claim
+        elif (
+            context.intent == "diagnose"
+            and pathology
+            and "病理证据不足" not in pathology.claim
+            and vetoed
+        ):
+            decision = f"待复核诊断：{pathology.claim}（与环境硬约束冲突，需人工复核）"
         elif pathology and "病理证据不足" not in pathology.claim and not vetoed:
             decision = pathology.claim
         elif cultivation:
