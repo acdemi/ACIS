@@ -12,8 +12,11 @@ cd /d "%ROOT%" || (
 
 rem Bypass any system proxy (e.g. Clash) that hijacks httpx calls to localhost
 rem and makes Docker-published local services (Qdrant 6333) return 502.
-set "NO_PROXY=localhost,127.0.0.1"
-set "no_proxy=localhost,127.0.0.1"
+rem Keep this value free of bracketed IPv6 literals such as [::1]: httpx 0.28
+rem expands them into all://*[::1] and raises InvalidURL while the Qdrant client
+rem is constructed (observed as "RAG degraded to memory: Invalid port: ':1]'").
+set "NO_PROXY=localhost,127.0.0.1,::1"
+set "no_proxy=%NO_PROXY%"
 
 set "ACTION=%~1"
 if not defined ACTION set "ACTION=start"

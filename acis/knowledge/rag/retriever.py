@@ -272,6 +272,34 @@ def retrieve(query: str, crop: str = "", top_k: int | None = None) -> list[Retri
     return _memory_hits(query, crop, top_k)
 
 
+#: Hint for failures caused by a proxy/env setting rather than an outage.
+_PROXY_CONFIG_HINT = (
+    "请检查 NO_PROXY/no_proxy：含方括号 IPv6（如 [::1]）会让 httpx 解析失败，"
+    "改成裸 ::1 后重试"
+)
+
+
+def classify_qdrant_failure(exc: BaseException) -> tuple[str, str | None]:
+    """Return a stable error code plus an actionable hint for a Qdrant failure.
+
+    An outage and a broken proxy setting both degrade to memory, but only the
+    second is fixable by the operator, so they must not look identical in the
+    Trace.  Classification is by exception type name to keep this module free of
+    a hard httpx/qdrant import.
+    """
+    name = type(exc).__name__
+    if name == "InvalidURL":
+        return "qdrant_proxy_config_error", _PROXY_CONFIG_HINT
+    if name in {
+        "ConnectError",
+        "ConnectionError",
+        "ConnectTimeout",
+        "ResponseHandlingException",
+    }:
+        return "qdrant_unreachable", "Qdrant 未启动或不可达，已使用内存检索"
+    return "qdrant_error", None
+
+
 def retrieve_with_backend(query: str, crop: str = "", top_k: int | None = None) -> dict[str, Any]:
     """Retrieve hits and report which backend produced them."""
     backend = _get_backend()
@@ -302,6 +330,7 @@ def retrieve_with_backend(query: str, crop: str = "", top_k: int | None = None) 
                 "matches": _memory_hits(query, crop, top_k),
             }
         except Exception as exc:
+            error_code, hint = classify_qdrant_failure(exc)
             if backend == "qdrant":
                 return {
                     "backend": "qdrant",
@@ -309,6 +338,8 @@ def retrieve_with_backend(query: str, crop: str = "", top_k: int | None = None) 
                     "retrieval_status": "failed",
                     "matches": [],
                     "error": f"{type(exc).__name__}: {exc}",
+                    "error_code": error_code,
+                    "hint": hint,
                 }
             return {
                 "backend": "memory",
@@ -317,6 +348,8 @@ def retrieve_with_backend(query: str, crop: str = "", top_k: int | None = None) 
                 "fallback_reason": "qdrant_error",
                 "matches": _memory_hits(query, crop, top_k),
                 "error": str(exc),
+                "error_code": error_code,
+                "hint": hint,
             }
 
     return {

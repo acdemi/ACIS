@@ -17,6 +17,8 @@ class RagMemoryAgent:
             "failed" if error else "success" if matches else "no_results"
         )
         fallback_reason = retrieval.get("fallback_reason")
+        error_code = retrieval.get("error_code")
+        hint = retrieval.get("hint")
         degraded = retrieval_status in {"fallback", "failed"} or bool(error)
         execution = {
             "status": "failed" if retrieval_status == "failed" else "degraded" if degraded else "no_results" if not matches else "success",
@@ -31,13 +33,17 @@ class RagMemoryAgent:
             "retrieval_status": retrieval_status,
             "match_status": "success" if matches else "no_results",
             "fallback_reason": fallback_reason,
+            "error_code": error_code,
             "matches": matches,
             "error": error,
             "sources": list(dict.fromkeys(hit.get("source", "unknown") for hit in matches)),
         }
         warnings = []
         if degraded:
-            warnings.append(f"RAG 后端降级到 {backend}：{error or fallback_reason or 'backend_fallback'}")
+            detail = error or fallback_reason or "backend_fallback"
+            if hint:
+                detail = f"{detail}；{hint}"
+            warnings.append(f"RAG 后端降级到 {backend}：{detail}")
         elif not matches:
             warnings.append("检索已完成，但没有找到相关知识；不把空结果当作检索故障")
 

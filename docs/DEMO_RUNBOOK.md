@@ -11,8 +11,8 @@
 ```powershell
 cd <ACIS 仓库根目录>
 $env:PYTHONIOENCODING='utf-8'
-$env:PYTHONPATH='.'
-$env:NO_PROXY='localhost,127.0.0.1'     # 必设：否则本机代理会把 localhost 打成 502，RAG 静默降级
+Remove-Item Env:NO_PROXY -ErrorAction SilentlyContinue   # 清掉父进程注入的重复/含方括号条目
+$env:NO_PROXY='localhost,127.0.0.1,::1'  # 必设：否则本机代理会把 localhost 打成 502，RAG 静默降级；不要写 [::1]
 $env:HF_HUB_OFFLINE='1'                # 避免视觉/时序模型联网下载
 $py = '.\.venv\Scripts\python.exe'
 ```

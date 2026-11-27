@@ -17,8 +17,12 @@ $ErrorActionPreference = "Stop"
 
 # Windows 系统代理（如 Clash 127.0.0.1:7892）会劫持 httpx 对 localhost 的请求
 # 导致 Docker 本地服务（Qdrant 6333 等）返回 502；显式绕过本地地址。
-$env:NO_PROXY = "localhost,127.0.0.1"
-$env:no_proxy = $env:NO_PROXY
+# 注意：某些父进程会同时注入 NO_PROXY / no_proxy 两条同名（大小写不同）变量，
+# 若其中含带方括号的 IPv6 字面量 [::1]，httpx 0.28 会生成 all://*[::1] 并在构造
+# Client 时抛 InvalidURL（表现为 RAG 降级到 memory：Invalid port: ':1]'）。
+# 先删除残留条目再写入规范化值，避免 Python 读到旧的大小写副本。
+Remove-Item Env:NO_PROXY -ErrorAction SilentlyContinue
+$env:NO_PROXY = "localhost,127.0.0.1,::1"
 
 function Require-Docker {
     docker info *> $null
