@@ -13,11 +13,11 @@ import pytest
 
 import acis.knowledge.storage.db as storage_db
 from acis.agents.judge_agent import JudgeResponseFormatError
-from acis.core.types import AgentOutput, DebateResult, DecisionOutput, RequestContext
 from acis.agents.vision_agent import VisionAgent
-from acis.reasoning.debate.critic import CriticEngine
 from acis.core.orchestrator import AgentOrchestrator, _decision_payload, build_context
+from acis.core.types import AgentOutput, DebateResult, DecisionOutput, RequestContext
 from acis.observability.trace import STAGE_ORDER, export_trace_json, trace_to_dict
+from acis.reasoning.debate.critic import CriticEngine
 
 QUERY = "温室A番茄叶片出现黄斑，叶背有灰色霉层，如何处理？"
 
@@ -348,3 +348,97 @@ def test_api_key_comparison_rejects_non_ascii_without_raising():
     assert gateway_module._api_key_matches(
         "é" * 32, "acis-test-key-0123456789abcdef0123456789"
     ) is False
+
+
+def test_session_cookie_grants_local_access_without_api_key(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import acis.api.app as gateway_module
+
+    key = "acis-test-key-0123456789abcdef0123456789"
+    monkeypatch.setenv("ACIS_API_KEY", key)
+    client = TestClient(gateway_module.app)
+
+    response = client.post("/session")
+    assert response.status_code == 200
+    assert "acis_session" in response.cookies
+    assert response.json()["expires_in"] > 0
+
+    # The cookie is enough for protected routes; no X-API-Key header is sent.
+    assert client.get("/decisions").status_code == 200
+
+
+def test_session_rejects_cross_origin_and_forged_cookies(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import acis.api.app as gateway_module
+
+    key = "acis-test-key-0123456789abcdef0123456789"
+    monkeypatch.setenv("ACIS_API_KEY", key)
+
+    cross_origin = TestClient(gateway_module.app)
+    response = cross_origin.post("/session", headers={"Origin": "https://evil.example"})
+    assert response.status_code == 403
+    assert "acis_session" not in response.cookies
+
+    same_origin = TestClient(gateway_module.app)
+    response = same_origin.post("/session", headers={"Origin": "http://testserver"})
+    assert response.status_code == 200
+
+    forged = TestClient(gateway_module.app)
+    forged.cookies.set("acis_session", "not-a-valid-token")
+    assert forged.get("/decisions").status_code == 401
+
+
+
+def test_list_decisions_exposes_web_contract_fields():
+    """``GET /decisions`` must include the fields the Vue history panel renders."""
+    from acis.knowledge.storage.repository import (
+        list_decisions,
+        save_decision,
+        set_feedback,
+        set_outcome,
+    )
+
+    decision = DecisionOutput(
+        summary="test",
+        decision="病理判断首选：番茄叶霉病",
+        confidence=0.7,
+        risk_level="medium",
+        action_plan=["a"],
+        debate=DebateResult([], [], [], "medium"),
+        traces=[AgentOutput(layer="专家层", agent="病理Agent", claim="x", confidence=0.7)],
+        judge_mode="rules",
+        reasoning_trace="trace",
+        judge_analysis={"kg": {"backend": "memory"}},
+    )
+    context = RequestContext(query=QUERY, greenhouse_id="gh-a", crop="tomato")
+    decision_id = save_decision(decision, context, QUERY)
+    set_feedback(decision_id, "partial", "复核备注")
+    set_outcome(decision_id, "有效", "处置有效")
+
+    rows = list_decisions(10)
+    row = next(item for item in rows if item["id"] == decision_id)
+    for field in ("query", "crop", "decision", "feedback", "feedback_note", "outcome"):
+        assert field in row, f"list_decisions() is missing {field!r}"
+    assert row["query"] == QUERY
+    assert row["feedback"] == "partial"
+    assert row["feedback_note"] == "处置有效"
+    assert row["outcome"] == "有效"
+
+
+def test_diagnosis_report_exposes_evidence_summary():
+    """The Web '诊断依据' card reads ``report.evidence``; it must exist."""
+    from acis.core.orchestrator import _decision_payload
+
+    orchestrator = AgentOrchestrator(use_langgraph=False)
+    decision = orchestrator.run(QUERY)
+    payload = _decision_payload(decision, orchestrator.last_trace)
+
+    report = payload["report"]
+    assert isinstance(report.get("evidence"), list)
+    assert report["evidence"], "a successful diagnosis must summarize its evidence"
+    assert all(isinstance(item, str) and item.strip() for item in report["evidence"])
+    # The evidence summary is persisted with report_json for history rendering.
+    assert report["reasoning_trace"]
+

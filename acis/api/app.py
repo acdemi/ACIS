@@ -1,9 +1,13 @@
 """FastAPI gateway for the agriculture Agent orchestrator."""
 from __future__ import annotations
 
+import base64
+import hashlib
 import hmac
 import logging
 import os
+import secrets
+import time
 import warnings
 from contextlib import asynccontextmanager
 from io import BytesIO
@@ -55,6 +59,8 @@ ALLOWED_IMAGE_MIME_TYPES = {
     "image/bmp": ".bmp",
 }
 MIN_API_KEY_LENGTH = 32
+SESSION_COOKIE = "acis_session"
+SESSION_TTL_SECONDS = 12 * 60 * 60
 
 
 def _api_key_is_valid(value: str) -> bool:
@@ -71,6 +77,40 @@ def _api_key_matches(provided: str, expected: str) -> bool:
     except UnicodeEncodeError:
         return False
     return hmac.compare_digest(provided_bytes, expected_bytes)
+
+
+def _session_signature(payload: str, key: str) -> str:
+    return hmac.new(key.encode("ascii"), payload.encode("ascii"), hashlib.sha256).hexdigest()
+
+
+def _issue_session_token(expected: str) -> str:
+    """Issue a stateless, signed, expiring local-session token."""
+    expires_at = int(time.time()) + SESSION_TTL_SECONDS
+    payload = f"{expires_at}.{secrets.token_urlsafe(12)}"
+    signature = _session_signature(payload, expected)
+    return base64.urlsafe_b64encode(f"{payload}.{signature}".encode("ascii")).decode("ascii")
+
+
+def _session_token_valid(token: str, expected: str) -> bool:
+    if not token:
+        return False
+    try:
+        decoded = base64.urlsafe_b64decode(token.encode("ascii")).decode("ascii")
+        payload, signature = decoded.rsplit(".", 1)
+        expires_at = int(payload.split(".", 1)[0])
+    except (ValueError, UnicodeDecodeError):
+        return False
+    if expires_at < int(time.time()):
+        return False
+    return hmac.compare_digest(signature, _session_signature(payload, expected))
+
+
+def _same_origin_request(request: Request) -> bool:
+    """Reject cross-site session minting while allowing non-browser clients."""
+    origin = request.headers.get("origin", "").rstrip("/")
+    if not origin:
+        return True
+    return origin == str(request.base_url).rstrip("/")
 
 
 class DiagnoseRequest(BaseModel):
@@ -91,7 +131,7 @@ async def require_api_key(
         or path == "/favicon.ico"
         or path == "/site.webmanifest"
     )
-    if path != "/health" and not public_frontend:
+    if path not in {"/health", "/session"} and not public_frontend:
         expected = os.environ.get("ACIS_API_KEY", "").strip()
         if not _api_key_is_valid(expected):
             return JSONResponse(
@@ -99,9 +139,42 @@ async def require_api_key(
                 content={"detail": "ACIS_API_KEY must contain at least 32 characters"},
             )
         provided = request.headers.get("X-API-Key", "")
-        if not _api_key_matches(provided, expected):
+        session = request.cookies.get(SESSION_COOKIE, "")
+        if not _api_key_matches(provided, expected) and not _session_token_valid(
+            session, expected
+        ):
             return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
     return await call_next(request)
+
+
+@app.post("/session")
+def create_session(request: Request) -> Response:
+    """Mint a short-lived local session cookie for the same-origin Web UI.
+
+    The static frontend no longer asks the user to paste the API key. Browsers
+    receive an HttpOnly, SameSite=Strict, signed cookie instead; programmatic
+    clients can keep using ``X-API-Key``.
+    """
+    expected = os.environ.get("ACIS_API_KEY", "").strip()
+    if not _api_key_is_valid(expected):
+        raise HTTPException(
+            status_code=503,
+            detail="ACIS_API_KEY must contain at least 32 characters",
+        )
+    if not _same_origin_request(request):
+        raise HTTPException(status_code=403, detail="cross-origin session request denied")
+    response = JSONResponse({"status": "ok", "expires_in": SESSION_TTL_SECONDS})
+    response.set_cookie(
+        SESSION_COOKIE,
+        _issue_session_token(expected),
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="strict",
+        secure=request.url.scheme == "https",
+        path="/",
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 def _frontend_file(relative_path: str) -> Path:
