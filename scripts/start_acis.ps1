@@ -188,6 +188,17 @@ function Open-Workbench([string]$Url) {
     }
 }
 
+function Invoke-RuntimeSelfCheck {
+    $helper = Join-Path $PSScriptRoot "check_runtime.ps1"
+    if (-not (Test-Path -LiteralPath $helper -PathType Leaf)) {
+        Write-WarningMessage "未找到前后端自检脚本 scripts\check_runtime.ps1，跳过启动自检。"
+        return $true
+    }
+    Write-Info "正在执行前后端启动自检（health / session / protected API / frontend）..."
+    & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $helper -BaseUrl $BaseUrl
+    return ($LASTEXITCODE -eq 0)
+}
+
 function Start-ACIS {
     $selectedPort = Get-PortValue
     $script:BaseUrl = "http://127.0.0.1:$selectedPort"
@@ -246,6 +257,9 @@ function Start-ACIS {
             $handler.Dispose()
         }
         if ($health.status -eq 200) {
+            if (-not (Invoke-RuntimeSelfCheck)) {
+                throw "已记录的 ACIS 进程健康检查通过，但前后端自检失败。请先运行 stop_acis.bat 再重新启动，以加载最新后端/前端。"
+            }
             Write-Info "本次启动的 ACIS 已运行。"
             Open-Workbench $BaseUrl
             return
@@ -315,6 +329,14 @@ function Start-ACIS {
     }
 
     Write-Info "ACIS API 健康检查通过。"
+    if (-not (Invoke-RuntimeSelfCheck)) {
+        if (Stop-OwnedProcess $record) {
+            Remove-LaunchRecord
+        }
+        Write-Failure "前后端启动自检失败；已停止本次启动的进程。请检查日志：$StderrLog"
+        exit 1
+    }
+    Write-Info "前后端启动自检通过。"
     Write-Info "Web 工作台：$BaseUrl"
     Write-Info "运行日志：$StdoutLog"
     Write-Info "错误日志：$StderrLog"

@@ -1,0 +1,17 @@
+# Verification overlay: force real Qdrant/Neo4j backends and rules-only Judge.
+#
+# Usage:
+#   docker compose -p acis-verify -f docker-compose.yml -f docker-compose.verify.yml up -d
+#
+# This file is intentionally separate from docker-compose.yml so normal local
+# runs keep the graceful `auto` fallback behavior.
+services:
+  api:
+    environment:
+      AGRI_AI_KG_BACKEND: ${ACIS_VERIFY_KG_BACKEND:-neo4j}
+      AGRI_AI_RAG_BACKEND: ${ACIS_VERIFY_RAG_BACKEND:-qdrant}
+      AGRI_AI_JUDGE_PROVIDER: rules
+      AGRI_AI_JUDGE_API_KEY: ""
+    depends_on:
+      qdrant:
+        condition: service_healthy

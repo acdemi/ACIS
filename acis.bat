@@ -28,6 +28,7 @@ if /i "%ACTION%"=="stop"   goto :docker_stop
 if /i "%ACTION%"=="status" goto :docker_status
 if /i "%ACTION%"=="logs"   goto :docker_logs
 if /i "%ACTION%"=="import" goto :docker_import
+if /i "%ACTION%"=="verify" goto :verify
 if /i "%ACTION%"=="local"  goto :local
 if /i "%ACTION%"=="help"   goto :usage
 if /i "%ACTION%"=="-h"     goto :usage
@@ -43,6 +44,7 @@ call :require_docker || goto :fail
 docker compose up -d --build
 if errorlevel 1 goto :fail
 call :wait_healthy || goto :fail
+call :runtime_self_check || goto :fail
 call :show_hints
 goto :done
 
@@ -72,6 +74,18 @@ if not exist "data\Agriculture_KnowledgeGraph-master" (
   goto :done
 )
 docker compose exec api python scripts/import_agrikg.py --yes
+if errorlevel 1 goto :fail
+goto :done
+
+:verify
+where pwsh >nul 2>&1
+if errorlevel 1 (
+  echo [ACIS] PowerShell 7 ^(pwsh^) is required for full verification.
+  goto :fail
+)
+set "VERIFY_ARGS="
+if /i "%~2"=="fast" set "VERIFY_ARGS=-SkipDocker"
+pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%ROOT%scripts\verify_all.ps1" %VERIFY_ARGS%
 if errorlevel 1 goto :fail
 goto :done
 
@@ -147,6 +161,20 @@ if %HEALTH_TRIES% lss 30 goto :wait_healthy_loop
 echo [ACIS] API did not become ready in 60s; check logs: acis.bat logs
 exit /b 1
 
+:runtime_self_check
+if not exist "%ROOT%scripts\check_runtime.ps1" (
+  echo [ACIS] runtime self-check script missing; skipping.
+  exit /b 0
+)
+echo [ACIS] running frontend/backend self-check ...
+powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%ROOT%scripts\check_runtime.ps1" -BaseUrl "http://localhost:8000"
+if errorlevel 1 (
+  echo [ACIS] frontend/backend self-check failed.
+  exit /b 1
+)
+echo [ACIS] frontend/backend self-check passed.
+exit /b 0
+
 :show_hints
 echo.
 echo ============================================
@@ -158,9 +186,10 @@ echo ============================================
 echo.
 echo Tips:
 echo   - Set ACIS_API_KEY and NEO4J_PASSWORD in .env; do not commit secrets
-echo   - API is bound to localhost; send X-API-Key for diagnosis requests
+echo   - Browser creates a local session automatically; X-API-Key is for scripts/clients
 echo   - Enable LLM Judge/Critic by setting DEEPSEEK_API_KEY before start
 echo   - Import real AgriKG graph:  acis.bat import
+echo   - Full verification:         acis.bat verify
 echo   - Stop:                      acis.bat stop
 echo   - Local native mode:         acis.bat local start
 exit /b 0
@@ -175,6 +204,8 @@ echo   stop             Stop Docker services (data volumes kept)
 echo   status           Show Docker service status
 echo   logs             Follow API container logs
 echo   import           Import the AgriKG graph into Neo4j (optional)
+echo   verify           Run all verification layers (Ruff/pytest/Vitest/build/E2E/Docker)
+echo   verify fast      Run verification without the Docker full-stack layer
 echo.
 echo   local start      Start the native local launcher (127.0.0.1, opens browser)
 echo   local stop       Stop the process started by the local launcher
