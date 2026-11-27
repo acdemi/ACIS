@@ -5,7 +5,7 @@ import { demoCases } from "../demoCases";
 const props = defineProps<{
   judgeConfigured: boolean;
   isRunning: boolean;
-  apiKeyReady: boolean;
+  sessionReady: boolean;
   isUploadingImage: boolean;
   uploadedImageName: string;
   imageUploadError: string;
@@ -124,9 +124,9 @@ function submit(): void {
         <div class="form-grid">
           <label class="field-group"><span>作物 <small>选填</small></span><select v-model="form.crop" @change="markCustom"><option value="">自动识别</option><option value="玉米">玉米</option><option value="小麦">小麦</option><option value="番茄">番茄</option><option value="黄瓜">黄瓜</option><option value="棉花">棉花</option><option value="甜菜">甜菜</option></select></label>
           <label class="field-group"><span>生育期 <small>选填</small></span><input v-model="form.growthStage" type="text" placeholder="如：拔节期、抽穗期" @input="markCustom" /></label>
-          <label class="field-group field-span"><span>品种与环境 <small>选填</small></span><input v-model="form.variety" type="text" placeholder="品种、温湿度、近期降雨或栽培条件" @input="markCustom" /><input v-model="form.environment" type="text" placeholder="补充其他现场观察（可选）" @input="markCustom" /></label>
-          <label class="field-group field-span"><span>症状描述 <b>*</b></span><textarea v-model="form.symptoms" rows="5" maxlength="4000" aria-label="症状描述" placeholder="请描述作物、受害部位、病斑形态、颜色、分布，以及近期变化。" @input="markCustom"></textarea><span class="field-meta"><span>描述越具体，越有助于鉴别分析</span><span>{{ form.symptoms.length }} / 4000</span></span></label>
-          <label class="field-group field-span"><span>病株图片 <small>选填 · JPEG / PNG / BMP，最大 10 MiB</small></span><input id="diagnosis-image" class="image-input" type="file" accept="image/jpeg,image/png,image/bmp,.jpg,.jpeg,.png,.bmp" :disabled="props.isRunning || props.isUploadingImage || !props.apiKeyReady" @change="selectImage" /><span v-if="!props.apiKeyReady" class="field-meta">连接 API 后可上传图片。</span></label>
+          <label class="field-group field-span field-pair"><span>品种与环境 <small>选填</small></span><input v-model="form.variety" type="text" placeholder="品种、温湿度、近期降雨或栽培条件" @input="markCustom" /><input v-model="form.environment" type="text" placeholder="补充其他现场观察（可选）" @input="markCustom" /></label>
+          <label class="field-group field-span"><span>症状描述 <b>*</b></span><textarea v-model="form.symptoms" rows="5" maxlength="4000" aria-label="症状描述" aria-required="true" placeholder="请描述作物、受害部位、病斑形态、颜色、分布，以及近期变化。" @input="markCustom"></textarea><span class="field-meta"><span>描述越具体，越有助于鉴别分析</span><span>{{ form.symptoms.length }} / 4000</span></span></label>
+          <label class="field-group field-span"><span>病株图片 <small>选填 · JPEG / PNG / BMP，最大 10 MiB</small></span><input id="diagnosis-image" class="image-input" type="file" accept="image/jpeg,image/png,image/bmp,.jpg,.jpeg,.png,.bmp" :disabled="props.isRunning || props.isUploadingImage || !props.sessionReady" @change="selectImage" /><span v-if="!props.sessionReady" class="field-help">本地会话建立后可上传图片。</span></label>
           <div v-if="selectedImageName" class="image-upload-feedback field-span" role="status"><span v-if="props.isUploadingImage">正在上传：{{ selectedImageName }}</span><span v-else-if="props.uploadedImageName">已上传：{{ props.uploadedImageName }}</span><span v-else>待处理：{{ selectedImageName }}</span><button type="button" :disabled="props.isUploadingImage" @click="removeImage">移除</button></div>
           <p v-if="localImageError || props.imageUploadError" class="form-error field-span" role="alert">{{ localImageError || props.imageUploadError }}</p>
         </div>

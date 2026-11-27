@@ -162,18 +162,16 @@ export class ApiError extends Error {
 
 async function requestJson<T>(
   path: string,
-  apiKey = "",
   init: RequestInit = {},
 ): Promise<T> {
   const headers = new Headers(init.headers);
-  if (apiKey) headers.set("X-API-Key", apiKey);
   if (init.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
 
   let response: Response;
   try {
-    response = await fetch(path, { ...init, headers });
+    response = await fetch(path, { credentials: "same-origin", ...init, headers });
   } catch {
     throw new ApiError("无法连接 ACIS API，请检查服务是否启动。", 0);
   }
@@ -182,7 +180,7 @@ async function requestJson<T>(
   if (!response.ok) {
     const detail = typeof body.detail === "string" ? body.detail : "API 请求失败";
     if (response.status === 401) {
-      throw new ApiError("API Key 无效，请确认它与本地 ACIS_API_KEY 一致。", 401);
+      throw new ApiError("本地会话已失效，请刷新页面重新建立会话。", 401);
     }
     if (response.status === 503) {
       throw new ApiError("ACIS API 尚未就绪，请检查服务端密钥和依赖状态。", 503);
@@ -192,19 +190,23 @@ async function requestJson<T>(
   return body as T;
 }
 
+export async function createSession(): Promise<void> {
+  await requestJson<{ status: string }>("/session", { method: "POST" });
+}
+
 export function getHealth(): Promise<ApiHealth> {
   return requestJson<ApiHealth>("/health");
 }
 
-export function getDecisions(apiKey: string): Promise<DecisionSummary[]> {
-  return requestJson<DecisionSummary[]>("/decisions?limit=50", apiKey);
+export function getDecisions(): Promise<DecisionSummary[]> {
+  return requestJson<DecisionSummary[]>("/decisions?limit=50");
 }
 
-export function getDecision(apiKey: string, id: number): Promise<DecisionDetail> {
-  return requestJson<DecisionDetail>(`/decisions/${id}`, apiKey);
+export function getDecision(id: number): Promise<DecisionDetail> {
+  return requestJson<DecisionDetail>(`/decisions/${id}`);
 }
 
-export function uploadImage(apiKey: string, file: File): Promise<StagedImage> {
+export function uploadImage(file: File): Promise<StagedImage> {
   const extension = file.name.split(".").pop()?.toLowerCase();
   const contentTypeByExtension: Record<string, string> = {
     jpg: "image/jpeg",
@@ -215,7 +217,7 @@ export function uploadImage(apiKey: string, file: File): Promise<StagedImage> {
   const contentType = Object.values(contentTypeByExtension).includes(file.type)
     ? file.type
     : contentTypeByExtension[extension ?? ""] || file.type || "application/octet-stream";
-  return requestJson<StagedImage>("/images", apiKey, {
+  return requestJson<StagedImage>("/images", {
     method: "POST",
     headers: { "Content-Type": contentType },
     body: file,
@@ -223,11 +225,10 @@ export function uploadImage(apiKey: string, file: File): Promise<StagedImage> {
 }
 
 export function runDiagnosis(
-  apiKey: string,
   query: string,
   options: { useLlmJudge: boolean; useLlmCritic: boolean; imagePath?: string },
 ): Promise<DiagnosisResult> {
-  return requestJson<DiagnosisResult>("/diagnose", apiKey, {
+  return requestJson<DiagnosisResult>("/diagnose", {
     method: "POST",
     body: JSON.stringify({
       query,
@@ -239,24 +240,22 @@ export function runDiagnosis(
 }
 
 export function sendFeedback(
-  apiKey: string,
   id: number,
   feedback: "correct" | "incorrect" | "partial",
   note = "",
 ): Promise<DecisionDetail> {
-  return requestJson<DecisionDetail>(`/decisions/${id}/feedback`, apiKey, {
+  return requestJson<DecisionDetail>(`/decisions/${id}/feedback`, {
     method: "POST",
     body: JSON.stringify({ feedback, note }),
   });
 }
 
 export function sendOutcome(
-  apiKey: string,
   id: number,
   outcome: "有效" | "部分有效" | "无效",
   note = "",
 ): Promise<DecisionDetail> {
-  return requestJson<DecisionDetail>(`/decisions/${id}/outcome`, apiKey, {
+  return requestJson<DecisionDetail>(`/decisions/${id}/outcome`, {
     method: "POST",
     body: JSON.stringify({ outcome, note }),
   });

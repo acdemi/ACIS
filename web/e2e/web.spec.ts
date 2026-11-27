@@ -2,7 +2,6 @@ import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 
-const apiKey = "acis-e2e-local-test-key-0123456789abcdef";
 const evidenceDirectory = process.env.ACIS_E2E_ARTIFACT_DIR;
 type BrowserDiagnostics = { consoleErrors: string[]; pageErrors: string[]; requestFailures: string[]; httpErrors: string[] };
 const diagnostics = new WeakMap<Page, BrowserDiagnostics>();
@@ -64,9 +63,9 @@ async function capture(page: Page, testInfo: TestInfo, filename: string): Promis
   await testInfo.attach(filename, { path: screenshotPath, contentType: "image/png" });
 }
 
-async function connect(page: Page, key = apiKey): Promise<void> {
-  await page.locator("#api-key").fill(key);
-  await page.getByRole("button", { name: /连接服务|重新连接/ }).click();
+async function openWorkbench(page: Page): Promise<void> {
+  await page.goto("/");
+  await expect(page.getByText("已建立", { exact: true })).toBeVisible();
 }
 
 async function runDemo(page: Page, index: number): Promise<void> {
@@ -84,6 +83,8 @@ test("loads production shell and assets, then survives refresh", async ({ page }
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "农业智能诊断工作台" })).toBeVisible();
   await expect(page.getByText("API 已连接", { exact: true })).toBeVisible();
+  await expect(page.getByText("已建立", { exact: true })).toBeVisible();
+  await expect(page.locator("#api-key")).toHaveCount(0);
   await expect.poll(() => assetResponses.length).toBeGreaterThan(0);
   expect(assetResponses.every((status) => status === 200)).toBe(true);
 
@@ -109,15 +110,17 @@ test("recovers from a controlled API outage injected by browser routing", async 
   await expect(page.getByText("API 已连接", { exact: true })).toBeVisible();
 });
 
-test("rejects a wrong API key and reconnects with the correct key", async ({ page }, testInfo) => {
-  expectedHttpStatuses.get(page)!.add(401);
+test("establishes the local session without asking for an API key", async ({ page }, testInfo) => {
+  const sessionResponsePromise = page.waitForResponse(
+    (response) => response.url().endsWith("/session") && response.request().method() === "POST",
+  );
   await page.goto("/");
-  await connect(page, "wrong-e2e-api-key-0123456789abcdef0123456789");
-  await expect(page.getByRole("alert")).toContainText("API Key 无效");
-  await capture(page, testInfo, "03-invalid-api-key.png");
-
-  await connect(page);
-  await expect(page.getByRole("status").filter({ hasText: "连接成功" })).toBeVisible();
+  const sessionResponse = await sessionResponsePromise;
+  expect(sessionResponse.status()).toBe(200);
+  await expect(page.getByText("已建立", { exact: true })).toBeVisible();
+  await expect(page.locator("#api-key")).toHaveCount(0);
+  await expect(page.getByText("配置 API Key")).toHaveCount(0);
+  await capture(page, testInfo, "03-auto-local-session.png");
 });
 
 test("shows an empty history state from a browser-intercepted API response", async ({ page }, testInfo) => {
@@ -129,18 +132,14 @@ test("shows an empty history state from a browser-intercepted API response", asy
     }
     await route.continue();
   });
-  await page.goto("/");
-  await connect(page);
-  await expect(page.getByRole("status").filter({ hasText: "连接成功" })).toBeVisible();
+  await openWorkbench(page);
   await page.getByRole("button", { name: /历史记录/ }).click();
   await expect(page.getByText("暂无历史诊断")).toBeVisible();
   await capture(page, testInfo, "04-empty-history.png");
 });
 
 test("shows upload progress while a browser-intercepted response is pending", async ({ page }, testInfo) => {
-  await page.goto("/");
-  await connect(page);
-  await expect(page.getByRole("status").filter({ hasText: "连接成功" })).toBeVisible();
+  await openWorkbench(page);
   await page.route("**/images", async (route) => {
     await new Promise((resolve) => setTimeout(resolve, 700));
     await route.fulfill({
@@ -160,9 +159,7 @@ test("shows upload progress while a browser-intercepted response is pending", as
 });
 
 test("uploads an image and runs fixture-mode maize diagnosis through the real API", async ({ page }, testInfo) => {
-  await page.goto("/");
-  await connect(page);
-  await expect(page.getByRole("status").filter({ hasText: "连接成功" })).toBeVisible();
+  await openWorkbench(page);
   await page.locator(".demo-case").nth(0).click();
 
   const uploadResponsePromise = page.waitForResponse((response) => response.url().endsWith("/images"));
@@ -210,9 +207,7 @@ test("uploads an image and runs fixture-mode maize diagnosis through the real AP
 });
 
 test("runs the wheat differential fixture through the real API path", async ({ page }, testInfo) => {
-  await page.goto("/");
-  await connect(page);
-  await expect(page.getByRole("status").filter({ hasText: "连接成功" })).toBeVisible();
+  await openWorkbench(page);
   await runDemo(page, 1);
   await expect(page.locator(".fixture-badge")).toHaveText("DEMO / FIXTURE MODE");
   await expect(page.locator(".result-section")).toContainText("鉴别");
@@ -221,9 +216,7 @@ test("runs the wheat differential fixture through the real API path", async ({ p
 });
 
 test("renders the information-insufficient abstention through the real API path", async ({ page }, testInfo) => {
-  await page.goto("/");
-  await connect(page);
-  await expect(page.getByRole("status").filter({ hasText: "连接成功" })).toBeVisible();
+  await openWorkbench(page);
   await runDemo(page, 2);
   await expect(page.locator(".verdict-content")).toContainText("证据不足");
   await expect(page.locator(".review-warning")).toBeVisible();
@@ -233,9 +226,7 @@ test("renders the information-insufficient abstention through the real API path"
 
 test("shows a simulated HTTP 500 diagnosis error without a false result", async ({ page }, testInfo) => {
   expectedHttpStatuses.get(page)!.add(500);
-  await page.goto("/");
-  await connect(page);
-  await expect(page.getByRole("status").filter({ hasText: "连接成功" })).toBeVisible();
+  await openWorkbench(page);
   await page.route("**/diagnose", (route) => route.fulfill({
     status: 500,
     contentType: "application/json",
@@ -251,9 +242,7 @@ test("shows a simulated HTTP 500 diagnosis error without a false result", async 
 test("shows an upload failure and does not submit diagnosis", async ({ page }, testInfo) => {
   let diagnosisRequests = 0;
   expectedHttpStatuses.get(page)!.add(500);
-  await page.goto("/");
-  await connect(page);
-  await expect(page.getByRole("status").filter({ hasText: "连接成功" })).toBeVisible();
+  await openWorkbench(page);
   await page.route("**/diagnose", async (route) => {
     diagnosisRequests += 1;
     await route.continue();
@@ -276,11 +265,11 @@ test("shows an upload failure and does not submit diagnosis", async ({ page }, t
 
 test("returns a real 404 for an invalid decision ID", async ({ page }, testInfo) => {
   expectedHttpStatuses.get(page)!.add(404);
-  await page.goto("/");
-  const result = await page.evaluate(async (key) => {
-    const response = await fetch("/decisions/2147483647", { headers: { "X-API-Key": key } });
+  await openWorkbench(page);
+  const result = await page.evaluate(async () => {
+    const response = await fetch("/decisions/2147483647", { credentials: "same-origin" });
     return { status: response.status, payload: await response.json() };
-  }, apiKey);
+  });
   expect(result.status).toBe(404);
   expect(result.payload.detail).toBe("decision not found");
   await capture(page, testInfo, "11-invalid-decision-id.png");

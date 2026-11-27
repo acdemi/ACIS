@@ -5,6 +5,7 @@ import HistoryPanel from "./components/HistoryPanel.vue";
 import ResultPanel from "./components/ResultPanel.vue";
 import {
   ApiError,
+  createSession,
   getDecision,
   getDecisions,
   getHealth,
@@ -21,23 +22,17 @@ import { demoCases, type DemoCase } from "./demoCases";
 
 type ViewName = "diagnose" | "history";
 
-const REMEMBER_KEY_STORAGE = "acis.apiKey";
-const REMEMBER_FLAG_STORAGE = "acis.rememberKey";
-
 const currentView = ref<ViewName>("diagnose");
-const apiKeyDraft = ref("");
-const apiKey = ref("");
-const rememberKey = ref(false);
+const sidebarOpen = ref(false);
+const sessionState = ref<"checking" | "ready" | "error">("checking");
+const sessionError = ref("");
 const apiHealth = ref<ApiHealth | null>(null);
 const healthState = ref<"checking" | "ready" | "error">("checking");
 const healthMessage = ref("正在检查 API 状态");
 const healthError = ref("");
-const connectionError = ref("");
-const connectionMessage = ref("");
 const diagnosisError = ref("");
 const imageUploadError = ref("");
 const historyError = ref("");
-const isConnecting = ref(false);
 const isRunning = ref(false);
 const isUploadingImage = ref(false);
 const isLoadingHistory = ref(false);
@@ -60,41 +55,21 @@ function errorMessage(error: unknown): string {
     : "发生意外错误，请稍后重试或检查服务日志。";
 }
 
-function readSession(key: string): string {
+async function ensureSession(): Promise<void> {
+  sessionState.value = "checking";
+  sessionError.value = "";
   try {
-    return window.sessionStorage.getItem(key) ?? "";
-  } catch {
-    return "";
+    await createSession();
+    sessionState.value = "ready";
+  } catch (error) {
+    sessionState.value = "error";
+    sessionError.value = errorMessage(error);
   }
 }
 
-function writeSession(key: string, value: string): void {
-  try {
-    if (value) window.sessionStorage.setItem(key, value);
-    else window.sessionStorage.removeItem(key);
-  } catch {
-    // Session storage may be unavailable (private mode); the page still works.
-  }
-}
-
-function persistSessionKey(): void {
-  if (rememberKey.value && apiKey.value) {
-    writeSession(REMEMBER_KEY_STORAGE, apiKey.value);
-    writeSession(REMEMBER_FLAG_STORAGE, "1");
-  } else {
-    writeSession(REMEMBER_KEY_STORAGE, "");
-    writeSession(REMEMBER_FLAG_STORAGE, "");
-  }
-}
-
-function rememberPreferenceChanged(): void {
-  persistSessionKey();
-}
-
-function clearApiKey(): void {
-  apiKey.value = "";
-  apiKeyDraft.value = "";
-  writeSession(REMEMBER_KEY_STORAGE, "");
+async function recoverConnection(): Promise<void> {
+  await Promise.allSettled([ensureSession(), refreshHealth()]);
+  if (sessionState.value === "ready") void loadHistory();
 }
 
 async function refreshHealth(): Promise<void> {
@@ -114,43 +89,19 @@ async function refreshHealth(): Promise<void> {
 }
 
 async function loadHistory(): Promise<void> {
-  if (!apiKey.value) return;
+  if (sessionState.value !== "ready") return;
   isLoadingHistory.value = true;
   historyError.value = "";
   try {
-    history.value = await getDecisions(apiKey.value);
+    history.value = await getDecisions();
   } catch (error) {
     historyError.value = errorMessage(error);
-    if (error instanceof ApiError && error.status === 401) clearApiKey();
+    if (error instanceof ApiError && error.status === 401) {
+      sessionState.value = "error";
+      sessionError.value = error.message;
+    }
   } finally {
     isLoadingHistory.value = false;
-  }
-}
-
-async function connectApi(): Promise<void> {
-  const candidate = apiKeyDraft.value.trim();
-  connectionMessage.value = "";
-  connectionError.value = candidate.length < 32
-    ? "API Key 至少需要 32 个字符。"
-    : !/^[\x00-\x7F]+$/.test(candidate)
-      ? "API Key 只能包含 ASCII 字符。"
-      : "";
-  if (connectionError.value) return;
-
-  isConnecting.value = true;
-  try {
-    history.value = await getDecisions(candidate);
-    apiKey.value = candidate;
-    apiKeyDraft.value = "";
-    persistSessionKey();
-    connectionMessage.value = rememberKey.value
-      ? "连接成功。密钥已保存在当前标签页，刷新后自动恢复。"
-      : "连接成功。密钥仅保存在当前页面内存中，刷新后需重新输入。";
-  } catch (error) {
-    apiKey.value = "";
-    connectionError.value = errorMessage(error);
-  } finally {
-    isConnecting.value = false;
   }
 }
 
@@ -162,8 +113,8 @@ async function submitDiagnosis(payload: {
 }): Promise<void> {
   diagnosisError.value = "";
   copyMessage.value = "";
-  if (!apiKey.value) {
-    diagnosisError.value = "请先在左侧输入有效的本地 API Key，再运行诊断。";
+  if (sessionState.value !== "ready") {
+    diagnosisError.value = "本地会话尚未建立，请稍候或刷新页面重试。";
     return;
   }
   if (!payload.query.trim()) {
@@ -180,7 +131,7 @@ async function submitDiagnosis(payload: {
   diagnosis.value = null;
   detail.value = null;
   try {
-    diagnosis.value = await requestDiagnosis(apiKey.value, payload.query, {
+    diagnosis.value = await requestDiagnosis(payload.query, {
       useLlmJudge: payload.useLlmJudge,
       useLlmCritic: payload.useLlmCritic,
       imagePath: uploadedImage.value?.path,
@@ -196,18 +147,21 @@ async function submitDiagnosis(payload: {
 async function stageDiagnosisImage(file: File): Promise<void> {
   uploadedImage.value = null;
   imageUploadError.value = "";
-  if (!apiKey.value) {
-    imageUploadError.value = "请先连接 ACIS API，再上传图片。";
+  if (sessionState.value !== "ready") {
+    imageUploadError.value = "本地会话尚未建立，请稍候或刷新页面重试。";
     return;
   }
 
   isUploadingImage.value = true;
   try {
-    const stagedImage = await uploadImage(apiKey.value, file);
+    const stagedImage = await uploadImage(file);
     uploadedImage.value = { name: file.name, path: stagedImage.image_path };
   } catch (error) {
     imageUploadError.value = errorMessage(error);
-    if (error instanceof ApiError && error.status === 401) clearApiKey();
+    if (error instanceof ApiError && error.status === 401) {
+      sessionState.value = "error";
+      sessionError.value = error.message;
+    }
   } finally {
     isUploadingImage.value = false;
   }
@@ -259,10 +213,10 @@ async function copyDiagnosis(): Promise<void> {
 }
 
 async function openDecision(item: DecisionSummary): Promise<void> {
-  if (!apiKey.value) return;
+  if (sessionState.value !== "ready") return;
   historyError.value = "";
   try {
-    detail.value = await getDecision(apiKey.value, item.id);
+    detail.value = await getDecision(item.id);
     diagnosis.value = null;
   } catch (error) {
     historyError.value = errorMessage(error);
@@ -273,10 +227,10 @@ async function markFeedback(
   feedback: "correct" | "incorrect" | "partial",
   note = "",
 ): Promise<void> {
-  if (!apiKey.value || !detail.value) return;
+  if (sessionState.value !== "ready" || !detail.value) return;
   feedbackMessage.value = "";
   try {
-    detail.value = await sendFeedback(apiKey.value, detail.value.id, feedback, note);
+    detail.value = await sendFeedback(detail.value.id, feedback, note);
     await loadHistory();
     feedbackMessage.value = "人工复核已保存。";
   } catch (error) {
@@ -288,10 +242,10 @@ async function markOutcome(
   outcome: "有效" | "部分有效" | "无效",
   note = "",
 ): Promise<void> {
-  if (!apiKey.value || !detail.value) return;
+  if (sessionState.value !== "ready" || !detail.value) return;
   feedbackMessage.value = "";
   try {
-    detail.value = await sendOutcome(apiKey.value, detail.value.id, outcome, note);
+    detail.value = await sendOutcome(detail.value.id, outcome, note);
     await loadHistory();
     feedbackMessage.value = "处置效果已保存，将用于经验回放。";
   } catch (error) {
@@ -301,6 +255,7 @@ async function markOutcome(
 
 function startNewDiagnosis(): void {
   currentView.value = "diagnose";
+  sidebarOpen.value = false;
   activeDemoId.value = "";
   diagnosis.value = null;
   detail.value = null;
@@ -309,7 +264,16 @@ function startNewDiagnosis(): void {
 
 function showHistory(): void {
   currentView.value = "history";
-  if (apiKey.value && !history.value.length) void loadHistory();
+  sidebarOpen.value = false;
+  if (sessionState.value === "ready" && !history.value.length) void loadHistory();
+}
+
+function toggleSidebar(): void {
+  sidebarOpen.value = !sidebarOpen.value;
+}
+
+function closeSidebar(): void {
+  sidebarOpen.value = false;
 }
 
 function changeDemo(id: string): void {
@@ -318,72 +282,95 @@ function changeDemo(id: string): void {
   diagnosisError.value = "";
 }
 
-onMounted(() => {
-  const storedFlag = readSession(REMEMBER_FLAG_STORAGE) === "1";
-  const storedKey = readSession(REMEMBER_KEY_STORAGE);
-  if (storedFlag && storedKey.length >= 32) {
-    rememberKey.value = true;
-    apiKey.value = storedKey;
-    void loadHistory();
-  }
-  void refreshHealth();
+onMounted(async () => {
+  await Promise.allSettled([ensureSession(), refreshHealth()]);
+  if (sessionState.value === "ready") void loadHistory();
 });
 </script>
 
 <template>
   <div class="app-shell">
-    <aside class="sidebar">
-      <div class="brand-lockup"><span class="brand-mark">⌁</span><div><strong>ACIS</strong><small>AGRICULTURAL INTELLIGENCE</small></div></div>
+    <button class="sidebar-scrim" type="button" tabindex="-1" aria-hidden="true" :class="{ visible: sidebarOpen }" @click="closeSidebar"></button>
+    <aside class="sidebar" :class="{ open: sidebarOpen }">
+      <div class="brand-lockup">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none"><path d="M12 20V9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M12 13C7.6 13 5.6 10.7 6.1 6.2 10.5 6.2 13.1 8.5 12.7 13.4Z" fill="currentColor" opacity=".86"/><path d="M12.3 16c.2-4.6 2.7-7.1 7.2-7-.1 4.6-2.7 7.1-7.2 7Z" fill="currentColor" opacity=".58"/></svg>
+        </span>
+        <div class="brand-copy"><strong>ACIS</strong><small>AGRICULTURAL INTELLIGENCE</small></div>
+        <button class="sidebar-close" type="button" aria-label="关闭导航" @click="closeSidebar">×</button>
+      </div>
+
       <p class="sidebar-label">工作空间</p>
       <nav class="primary-nav" aria-label="主导航">
-        <button type="button" :class="{ active: currentView === 'diagnose' }" @click="startNewDiagnosis"><span>⌖</span>诊断工作台</button>
-        <button type="button" :class="{ active: currentView === 'history' }" @click="showHistory"><span>▤</span>历史记录<small>{{ apiKey ? history.length : '—' }}</small></button>
+        <button type="button" :class="{ active: currentView === 'diagnose' }" @click="startNewDiagnosis">
+          <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none"><rect x="3" y="3" width="5.6" height="5.6" rx="1.2" stroke="currentColor" stroke-width="1.4"/><rect x="11.4" y="3" width="5.6" height="5.6" rx="1.2" stroke="currentColor" stroke-width="1.4"/><rect x="3" y="11.4" width="5.6" height="5.6" rx="1.2" stroke="currentColor" stroke-width="1.4"/><rect x="11.4" y="11.4" width="5.6" height="5.6" rx="1.2" stroke="currentColor" stroke-width="1.4"/></svg></span>
+          <span class="nav-text">诊断工作台</span>
+        </button>
+        <button type="button" :class="{ active: currentView === 'history' }" @click="showHistory">
+          <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="6.8" stroke="currentColor" stroke-width="1.4"/><path d="M10 6.2V10l2.7 1.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></span>
+          <span class="nav-text">历史记录</span>
+          <small>{{ sessionState === 'ready' ? history.length : '—' }}</small>
+        </button>
       </nav>
 
-      <section class="sidebar-card system-card">
+      <section class="sidebar-card system-card" aria-label="系统连接状态">
         <div class="sidebar-card-heading"><i :class="`state-${healthState}`"></i><strong>系统连接</strong><button type="button" aria-label="刷新系统状态" @click="refreshHealth">↻</button></div>
         <div class="system-row"><span>ACIS API</span><b :class="`text-${healthState}`">{{ healthMessage }}</b></div>
+        <div class="system-row"><span>本地会话</span><b :class="`text-${sessionState}`">{{ sessionState === 'ready' ? '已建立' : sessionState === 'error' ? '失败' : '建立中' }}</b></div>
         <div class="system-row"><span>LLM Judge</span><b>{{ apiHealth ? (apiHealth.judge_configured ? '已配置' : '未配置') : '待检查' }}</b></div>
-        <p>知识库状态将在每次诊断报告中按真实检索结果展示。</p>
-      </section>
-
-      <section class="sidebar-card credential-card">
-        <div class="credential-heading"><span>⌑</span><div><strong>配置 API Key</strong><small>可选在当前标签页记住连接</small></div></div>
-        <form @submit.prevent="connectApi">
-          <label class="sr-only" for="api-key">本地 ACIS API Key</label>
-          <input id="api-key" v-model="apiKeyDraft" type="password" autocomplete="off" placeholder="输入本地 API Key" :disabled="isConnecting" />
-          <label class="credential-remember"><input v-model="rememberKey" type="checkbox" @change="rememberPreferenceChanged" /><span>当前标签页记住（sessionStorage）</span></label>
-          <button type="submit" :disabled="isConnecting">{{ isConnecting ? '连接中…' : apiKey ? '重新连接' : '连接服务' }}</button>
-        </form>
-        <p v-if="connectionError" class="credential-error" role="alert">{{ connectionError }}</p>
-        <p v-else-if="connectionMessage" class="credential-success" role="status">{{ connectionMessage }}</p>
-        <p v-else class="credential-hint">至少 32 个 ASCII 字符；勾选后刷新页面自动恢复，关闭标签页即清除。</p>
+        <p>知识库状态按每次诊断的真实检索结果展示。</p>
       </section>
 
       <div class="sidebar-footer"><span>FIELD NOTES · TRACEABLE DECISIONS</span><b>ACIS v1.0</b></div>
     </aside>
 
     <main class="main-panel">
-      <header class="topbar"><div><span>ACIS</span><i>/</i>{{ currentView === 'diagnose' ? '工作台' : '历史记录' }}</div><span class="local-status"><i></i>本地数据 · 私有连接</span></header>
-      <div v-if="healthError" class="service-warning" role="status"><strong>服务暂不可用</strong><span>{{ healthError }}</span><button type="button" @click="refreshHealth">重新检查</button></div>
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="nav-toggle" type="button" aria-label="打开导航" @click="toggleSidebar">
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          </button>
+          <div class="breadcrumb"><span>ACIS</span><i>/</i>{{ currentView === 'diagnose' ? '工作台' : '历史记录' }}</div>
+        </div>
+        <span class="local-status"><i></i>本地数据 · 私有连接</span>
+      </header>
+      <div v-if="healthError || sessionError" class="service-warning" role="status"><strong>服务暂不可用</strong><span>{{ sessionError || healthError }}</span><button type="button" @click="recoverConnection">重新检查</button></div>
 
       <template v-if="currentView === 'diagnose'">
         <section class="hero-card">
-          <div class="hero-copy"><p class="eyebrow">AGRICULTURAL DECISION SUPPORT</p><h1>让田间症状，<br /><em>有据可循。</em></h1><p>汇集农业知识检索与多智能体分析，输出可核对的诊断依据和执行记录。</p><div class="hero-tags"><span>知识证据</span><span>鉴别分析</span><span>全过程 Trace</span></div></div>
-          <div class="hero-illustration" aria-hidden="true"><span class="hero-orbit"></span><svg viewBox="0 0 180 210" fill="none"><path d="M90 184V75" stroke="#D8E7A3" stroke-width="2"/><path d="M90 129C40 128 25 98 30 43c49 0 75 27 60 84Z" fill="#C5D980"/><path d="M91 153c2-50 29-78 79-76-1 51-30 79-79 76Z" fill="#8FAF68"/><path d="M45 62c16 14 28 28 42 45m67-17c-17 14-35 29-58 48" stroke="#527550" stroke-width="2" stroke-linecap="round"/></svg><small>01 — 05<br/>Evidence to decision</small></div>
+          <div class="hero-copy">
+            <p class="eyebrow">AGRICULTURAL DECISION SUPPORT</p>
+            <h1>让田间症状，<em>有据可循。</em></h1>
+            <p class="hero-lede">汇集农业知识检索与多智能体分析，输出可核对的诊断依据和执行记录。</p>
+            <div class="hero-tags"><span>知识证据</span><span>鉴别分析</span><span>全过程 Trace</span></div>
+          </div>
+          <div class="hero-illustration" aria-hidden="true">
+            <span class="hero-orbit"></span>
+            <svg viewBox="0 0 180 210" fill="none"><path d="M90 184V75" stroke="#D8E7A3" stroke-width="2"/><path d="M90 129C40 128 25 98 30 43c49 0 75 27 60 84Z" fill="#C5D980"/><path d="M91 153c2-50 29-78 79-76-1 51-30 79-79 76Z" fill="#8FAF68"/><path d="M45 62c16 14 28 28 42 45m67-17c-17 14-35 29-58 48" stroke="#527550" stroke-width="2" stroke-linecap="round"/></svg>
+            <small>01 — 05<br/>Evidence to decision</small>
+          </div>
           <span class="hero-year">ACIS · 2026</span>
         </section>
 
-        <section class="workbench-heading"><div><p class="section-kicker">DIAGNOSTIC WORKSPACE</p><h2>农业智能诊断工作台</h2></div><span>● 输入 → 检索 → 分析 → 报告</span></section>
+        <section class="workbench-heading">
+          <div>
+            <p class="section-kicker">DIAGNOSTIC WORKSPACE</p>
+            <h2>农业智能诊断工作台</h2>
+            <p class="workbench-sub">先描述现场症状，再补充环境信息；结果由当前 API 实际执行生成。</p>
+          </div>
+          <ol class="workflow-steps" aria-label="诊断流程">
+            <li>输入</li><li>检索</li><li>分析</li><li>报告</li>
+          </ol>
+        </section>
         <div v-if="diagnosisError" class="error-banner" role="alert">{{ diagnosisError }}</div>
-        <DiagnosisForm :judge-configured="Boolean(apiHealth?.judge_configured)" :is-running="isRunning" :api-key-ready="Boolean(apiKey)" :is-uploading-image="isUploadingImage" :uploaded-image-name="uploadedImage?.name ?? ''" :image-upload-error="imageUploadError" @run="submitDiagnosis" @demo-change="changeDemo" @image-select="stageDiagnosisImage" @image-remove="clearDiagnosisImage" />
+        <DiagnosisForm :judge-configured="Boolean(apiHealth?.judge_configured)" :is-running="isRunning" :session-ready="sessionState === 'ready'" :is-uploading-image="isUploadingImage" :uploaded-image-name="uploadedImage?.name ?? ''" :image-upload-error="imageUploadError" @run="submitDiagnosis" @demo-change="changeDemo" @image-select="stageDiagnosisImage" @image-remove="clearDiagnosisImage" />
         <div v-if="isRunning" class="run-progress" role="status"><i></i><div><strong>任务已接收，诊断流程运行中</strong><p>后端当前只返回完成后的 Trace；不会伪造实时阶段进度。</p></div></div>
         <ResultPanel v-if="diagnosis" :result="diagnosis" :demo="selectedDemo" :is-copying="isCopying" :copy-message="copyMessage" @copy="copyDiagnosis" @history="showHistory" />
         <div v-else-if="!isRunning" class="welcome-strip"><span>↗</span><div><strong>从一条症状描述开始</strong><p>输入作物和观察到的症状，或选择固定案例体验真实诊断流程。</p></div><small>READY WHEN YOU ARE</small></div>
       </template>
 
       <template v-else>
-        <HistoryPanel :api-key-ready="Boolean(apiKey)" :items="history" :detail="detail" :loading="isLoadingHistory" :error="historyError" :feedback-message="feedbackMessage" @select="openDecision" @feedback="markFeedback" @outcome="markOutcome" @new-diagnosis="startNewDiagnosis" />
+        <HistoryPanel :session-ready="sessionState === 'ready'" :items="history" :detail="detail" :loading="isLoadingHistory" :error="historyError" :feedback-message="feedbackMessage" @select="openDecision" @feedback="markFeedback" @outcome="markOutcome" @new-diagnosis="startNewDiagnosis" />
       </template>
 
       <footer class="main-footer"><span>ACIS · 农业认知智能系统</span><span>AI 决策辅助 · 证据可追溯 · 结果需人工审慎复核</span></footer>

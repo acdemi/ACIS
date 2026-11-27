@@ -3,7 +3,7 @@ import { computed, ref, watch } from "vue";
 import type { DecisionDetail, DecisionSummary } from "../api";
 
 const props = defineProps<{
-  apiKeyReady: boolean;
+  sessionReady: boolean;
   items: DecisionSummary[];
   detail: DecisionDetail | null;
   loading: boolean;
@@ -74,7 +74,7 @@ function submitOutcome(value: "有效" | "部分有效" | "无效"): void {
   <section class="history-page">
     <header class="page-heading"><div><p class="section-kicker">DECISION ARCHIVE</p><h1>历史记录</h1><p>来自 ACIS SQLite 决策存储；不展示未加载的统计信息。</p></div><button class="submit-button compact-submit" type="button" @click="emit('newDiagnosis')"><span>新建诊断</span><span class="submit-arrow">＋</span></button></header>
 
-    <div v-if="!apiKeyReady" class="empty-state panel"><span class="empty-state-icon">▤</span><h2>连接 API 后查看诊断记录</h2><p>请在左侧输入本地 ACIS API Key。系统只会读取真实存储记录。</p></div>
+    <div v-if="!sessionReady" class="empty-state panel"><span class="empty-state-icon">▤</span><h2>正在建立本地会话</h2><p>页面会自动连接本地 ACIS 服务；若持续失败，请检查服务是否启动。</p></div>
     <div v-else class="history-layout">
       <section class="panel history-list-panel" aria-label="诊断记录列表">
         <div class="history-toolbar"><label class="search-field"><span aria-hidden="true">⌕</span><input v-model="query" type="search" placeholder="搜索问题或结论" aria-label="搜索问题或结论" /></label><label class="crop-filter"><span class="sr-only">按作物筛选</span><select v-model="crop"><option value="all">全部作物</option><option v-for="item in cropOptions" :key="item" :value="item">{{ cropLabel(item) }}</option></select></label></div>

@@ -7,7 +7,6 @@ const demoQueries = [
   "小麦叶片出现黄色粉状小疱，沿叶脉排列成条带；请与叶锈病鉴别。",
   "玉米长势不好，叶片有点发黄，具体原因不清楚。",
 ];
-const apiKey = "test-api-key-0123456789abcdef0123456789";
 const diagnosisPayload = {
   decision: "玉米大斑病",
   confidence: 0.84,
@@ -76,11 +75,13 @@ function response(body: unknown, status = 200) {
 
 describe("ACIS Vue workbench", () => {
   beforeEach(() => {
-    window.sessionStorage.clear();
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
+        if (url === "/session") {
+          return response({ status: "ok", expires_in: 43200 });
+        }
         if (url === "/health") {
           return response({ status: "ok", judge_configured: false });
         }
@@ -101,7 +102,8 @@ describe("ACIS Vue workbench", () => {
     await flushPromises();
 
     expect(wrapper.text()).toContain("农业智能诊断工作台");
-    expect(wrapper.text()).toContain("配置 API Key");
+    expect(wrapper.text()).toContain("本地会话");
+    expect(wrapper.text()).not.toContain("配置 API Key");
     expect(wrapper.text()).not.toMatch(/准确率\s*\d|诊断成功率/);
   });
 
@@ -120,13 +122,9 @@ describe("ACIS Vue workbench", () => {
     expect(wrapper.text()).toContain("DEMO / FIXTURE MODE");
   });
 
-  it("sends a selected case to the protected API and renders its returned report and trace", async () => {
+  it("sends a selected case through the local session and renders its returned report and trace", async () => {
     const wrapper = mount(App);
     await flushPromises();
-    await wrapper.get("#api-key").setValue(apiKey);
-    await wrapper.get(".credential-card form").trigger("submit");
-    await flushPromises();
-    expect(wrapper.text()).toContain("连接成功");
     await wrapper.findAll("button").find((button) => button.element.getAttribute("data-query") === demoQueries[0])!.trigger("click");
     await flushPromises();
     await wrapper.get(".diagnosis-form").trigger("submit");
@@ -148,14 +146,11 @@ describe("ACIS Vue workbench", () => {
     const diagnoseCall = vi.mocked(fetch).mock.calls.find(([input]) => String(input) === "/diagnose");
     expect(diagnoseCall).toBeTruthy();
     expect(JSON.parse(String(diagnoseCall?.[1]?.body)).query).toBe(demoQueries[0]);
-    expect(new Headers(diagnoseCall?.[1]?.headers).get("X-API-Key")).toBe(apiKey);
+    expect(diagnoseCall?.[1]?.credentials).toBe("same-origin");
   });
 
   it("uploads an image with API authentication and sends its staged path to diagnosis", async () => {
     const wrapper = mount(App);
-    await flushPromises();
-    await wrapper.get("#api-key").setValue(apiKey);
-    await wrapper.get(".credential-card form").trigger("submit");
     await flushPromises();
 
     const image = new File(["image bytes"], "leaf.png", { type: "application/octet-stream" });
@@ -168,7 +163,6 @@ describe("ACIS Vue workbench", () => {
     const uploadCall = vi.mocked(fetch).mock.calls.find(([input]) => String(input) === "/images");
     expect(uploadCall).toBeTruthy();
     expect(uploadCall?.[1]?.body).toBe(image);
-    expect(new Headers(uploadCall?.[1]?.headers).get("X-API-Key")).toBe(apiKey);
     expect(new Headers(uploadCall?.[1]?.headers).get("Content-Type")).toBe("image/png");
 
     await wrapper.findAll("button").find((button) => button.element.getAttribute("data-query") === demoQueries[0])!.trigger("click");
@@ -190,9 +184,6 @@ describe("ACIS Vue workbench", () => {
     });
 
     const wrapper = mount(App);
-    await flushPromises();
-    await wrapper.get("#api-key").setValue(apiKey);
-    await wrapper.get(".credential-card form").trigger("submit");
     await flushPromises();
 
     const imageInput = wrapper.get("#diagnosis-image").element as HTMLInputElement;
@@ -233,9 +224,6 @@ describe("ACIS Vue workbench", () => {
 
     const wrapper = mount(App);
     await flushPromises();
-    await wrapper.get("#api-key").setValue(apiKey);
-    await wrapper.get(".credential-card form").trigger("submit");
-    await flushPromises();
     await wrapper.findAll("button").find((button) => button.element.getAttribute("data-query") === demoQueries[2])!.trigger("click");
     await flushPromises();
     await wrapper.get(".diagnosis-form").trigger("submit");
@@ -275,9 +263,6 @@ describe("ACIS Vue workbench", () => {
 
     const wrapper = mount(App);
     await flushPromises();
-    await wrapper.get("#api-key").setValue(apiKey);
-    await wrapper.get(".credential-card form").trigger("submit");
-    await flushPromises();
     await wrapper.findAll(".primary-nav button")[1].trigger("click");
     await flushPromises();
     expect(wrapper.text()).toContain("玉米叶片出现长梭形病斑");
@@ -290,7 +275,7 @@ describe("ACIS Vue workbench", () => {
     expect(wrapper.get(".crop-filter select").text()).toContain("玉米");
     expect(wrapper.text()).toContain("执行 Trace · trace-history-007");
     const detailCall = vi.mocked(fetch).mock.calls.find(([input]) => String(input) === "/decisions/7");
-    expect(new Headers(detailCall?.[1]?.headers).get("X-API-Key")).toBe(apiKey);
+    expect(detailCall?.[1]?.credentials).toBe("same-origin");
   });
 
   it("highlights saved review state and submits feedback notes plus field outcomes", async () => {
@@ -326,9 +311,6 @@ describe("ACIS Vue workbench", () => {
 
     const wrapper = mount(App);
     await flushPromises();
-    await wrapper.get("#api-key").setValue(apiKey);
-    await wrapper.get(".credential-card form").trigger("submit");
-    await flushPromises();
     await wrapper.findAll(".primary-nav button")[1].trigger("click");
     await flushPromises();
     await wrapper.get(".history-item").trigger("click");
@@ -353,16 +335,31 @@ describe("ACIS Vue workbench", () => {
     expect(wrapper.text()).toContain("处置效果已保存");
   });
 
-  it("restores an API key from sessionStorage when the user opted in", async () => {
-    window.sessionStorage.setItem("acis.rememberKey", "1");
-    window.sessionStorage.setItem("acis.apiKey", apiKey);
+  it("establishes a local session automatically without asking for a key", async () => {
+    const wrapper = mount(App);
+    await flushPromises();
+
+    const sessionCall = vi.mocked(fetch).mock.calls.find(([input]) => String(input) === "/session");
+    expect(sessionCall).toBeTruthy();
+    expect(sessionCall?.[1]?.method).toBe("POST");
+    expect(sessionCall?.[1]?.credentials).toBe("same-origin");
+    expect(wrapper.find("#api-key").exists()).toBe(false);
+    expect(wrapper.text()).toContain("已建立");
+  });
+
+  it("surfaces a local session failure and retries on demand", async () => {
+    const originalFetch = vi.mocked(fetch).getMockImplementation();
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      if (String(input) === "/session") {
+        return response({ detail: "session unavailable" }, 503) as Response;
+      }
+      return originalFetch!(input);
+    });
 
     const wrapper = mount(App);
     await flushPromises();
 
-    const decisionsCall = vi.mocked(fetch).mock.calls.find(([input]) => String(input) === "/decisions?limit=50");
-    expect(decisionsCall).toBeTruthy();
-    expect(new Headers(decisionsCall?.[1]?.headers).get("X-API-Key")).toBe(apiKey);
-    expect((wrapper.get(".credential-remember input").element as HTMLInputElement).checked).toBe(true);
+    expect(wrapper.text()).toContain("服务暂不可用");
+    expect((wrapper.get("#diagnosis-image").element as HTMLInputElement).disabled).toBe(true);
   });
 });

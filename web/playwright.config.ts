@@ -14,14 +14,15 @@ const apiPort = Number(apiPortValue);
 if (!Number.isInteger(apiPort) || apiPort < 1 || apiPort > 65535) {
   throw new Error("ACIS_E2E_PORT must be an integer between 1 and 65535");
 }
-const apiKey = "acis-e2e-local-test-key-0123456789abcdef";
+const externalBaseURL = process.env.ACIS_E2E_EXTERNAL_BASE_URL;
+const apiKey = process.env.ACIS_E2E_API_KEY || "acis-e2e-local-test-key-0123456789abcdef";
 const python = path.resolve(process.env.ACIS_E2E_PYTHON || path.join(
   repositoryRoot,
   process.platform === "win32" ? ".venv/Scripts/python.exe" : ".venv/bin/python",
 ));
 if (!existsSync(python)) throw new Error(`E2E Python executable does not exist: ${python}`);
 
-export default defineConfig({
+const config = defineConfig({
   testDir: "./e2e",
   fullyParallel: false,
   workers: 1,
@@ -34,13 +35,17 @@ export default defineConfig({
     ["json", { outputFile: path.join(evidenceDirectory, "results.json") }],
   ],
   use: {
-    baseURL: `http://127.0.0.1:${apiPort}`,
+    baseURL: externalBaseURL || `http://127.0.0.1:${apiPort}`,
     browserName: "chromium",
     screenshot: "only-on-failure",
     trace: "retain-on-failure",
     viewport: { width: 1440, height: 1000 },
   },
-  webServer: {
+  globalTeardown: "./e2e/global-teardown.mjs",
+});
+
+if (!externalBaseURL) {
+  config.webServer = {
     command: `"${process.execPath}" "${path.join(import.meta.dirname, "e2e", "start-server.mjs")}"`,
     cwd: repositoryRoot,
     url: `http://127.0.0.1:${apiPort}/health`,
@@ -70,6 +75,7 @@ export default defineConfig({
       ACIS_E2E_RUNTIME_DIR: runtimeDirectory,
       ACIS_E2E_OWNERSHIP_TOKEN: ownershipToken,
     },
-  },
-  globalTeardown: "./e2e/global-teardown.mjs",
-});
+  };
+}
+
+export default config;
