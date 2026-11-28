@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from scripts.generate_stability_report import (
     aggregate_scored,
+    build_metrics_payload,
     render_report,
     scored_index,
 )
@@ -66,3 +67,36 @@ def test_stability_missing_confidence_is_unscored_for_calibration() -> None:
     assert aggregate["label_accuracy"] == 1.0
     assert aggregate["label_ece"] is None
     assert aggregate["ece"] is None
+
+
+def test_stability_exposes_explicit_factor_coverage_metrics() -> None:
+    aggregate = aggregate_scored(list(scored_index([_record()], use_llm=False).values()))
+    assert aggregate["factor_coverage"] == aggregate["accuracy"] == 0.25
+    assert aggregate["factor_coverage_level"] == aggregate["coherence"] == 1.0
+    assert aggregate["factor_ece"] == aggregate["ece"] == 0.75
+
+
+def test_stability_factor_coverage_is_na_without_expected_factors() -> None:
+    record = _record()
+    record.pop("expected_key_factors")
+    aggregate = aggregate_scored(list(scored_index([record], use_llm=False).values()))
+    assert aggregate["factor_coverage"] is None
+    assert aggregate["factor_coverage_level"] is None
+    text = render_report(
+        results=[record],
+        manifest={"configs": ["C1"], "seeds": [42]},
+        pilot={"configs": {}, "observed_rankings": {}},
+        use_llm=False,
+        comparison_mode="within_agent_only",
+    )
+    assert "## 1c. factor_coverage (explicit metric)" in text
+    assert "factor_coverage: N/A" in text
+
+
+def test_stability_metrics_json_includes_factor_coverage() -> None:
+    payload = build_metrics_payload([_record()], use_llm=False)
+    assert payload["seeds"] == [42]
+    assert payload["configs"]["C1"]["factor_coverage"]["mean"] == 0.25
+    assert payload["configs"]["C1"]["factor_coverage_level"]["mean"] == 1.0
+    assert payload["configs"]["C1"]["label_accuracy"]["mean"] == 1.0
+    assert payload["factor_scored_cases"]["C1"] == 1

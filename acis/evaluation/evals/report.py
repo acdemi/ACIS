@@ -43,6 +43,11 @@ CSV_FIELDS = [
     "planner_usage",
     "tool_usage",
     "tool_requests",
+    "tool_router_expected",
+    "tool_router_actual",
+    "tool_router_recall",
+    "tool_router_precision",
+    "tool_router_exact",
     "memory_hits",
     "debate_rounds",
     "counterfactual_count",
@@ -97,6 +102,7 @@ def write_summary_markdown(
         f"| debate | {'on' if config.debate_on else 'off'} |",
         f"| memory | {'on' if config.memory_on else 'off'} |",
         f"| tool_router | {'on' if config.tool_router_on else 'off'} |",
+        f"| llm_judge | {'on' if config.use_llm_judge else 'off'} |",
         "",
         "## Metrics",
         "",
@@ -111,6 +117,20 @@ def write_summary_markdown(
         f"| average_runtime (s) | {_fmt_seconds(aggregate.get('average_runtime'))} |",
         f"| planner_usage | {_fmt_rate(aggregate.get('planner_usage'))} |",
         f"| tool_usage | {_fmt_rate(aggregate.get('tool_usage'))} |",
+        (
+            "| tool_router_recall | "
+            f"{_fmt_rate(aggregate.get('tool_router_recall'))} "
+            f"({_fmt_count(aggregate.get('tool_router_cases'))}/"
+            f"{aggregate.get('cases', 0)} cases with routing metrics) |"
+        ),
+        (
+            "| tool_router_precision | "
+            f"{_fmt_rate(aggregate.get('tool_router_precision'))} |"
+        ),
+        (
+            "| tool_router_exact | "
+            f"{_fmt_rate(aggregate.get('tool_router_exact'))} |"
+        ),
         f"| memory_hits | {_fmt_count(aggregate.get('memory_hits'))} |",
         f"| debate_rounds | {_fmt_rate(aggregate.get('debate_rounds'))} |",
         (
@@ -124,6 +144,13 @@ def write_summary_markdown(
         (
             "| judge_total_tokens | "
             f"{_fmt_count(aggregate.get('judge_total_tokens'))} |"
+        ),
+        "",
+        (
+            "_tool_router_recall / tool_router_precision / tool_router_exact "
+            "以数据集 expected_tools 为期望集合、Trace 的 tool_router.requests "
+            "中的 tool_name 为实际集合；缺 expected_tools 或 Trace 无可用的 "
+            "tool_router 事件时记 – 并跳过统计分母。_"
         ),
         "",
         "## Capability Performance",
@@ -168,6 +195,11 @@ def _row_dict(row: CaseMetrics) -> dict[str, Any]:
         "planner_usage": round(row.planner_usage, 4),
         "tool_usage": round(row.tool_usage, 4),
         "tool_requests": row.tool_requests,
+        "tool_router_expected": ";".join(row.tool_router_expected),
+        "tool_router_actual": ";".join(row.tool_router_actual or ()),
+        "tool_router_recall": _cell(row.tool_router_recall),
+        "tool_router_precision": _cell(row.tool_router_precision),
+        "tool_router_exact": _cell(row.tool_router_exact),
         "memory_hits": row.memory_hits,
         "debate_rounds": row.debate_rounds,
         "counterfactual_count": row.counterfactual_count,
@@ -193,6 +225,11 @@ def _aggregate_row(aggregate: dict[str, float | int | None]) -> dict[str, Any]:
         "planner_usage": _cell(aggregate.get("planner_usage")),
         "tool_usage": _cell(aggregate.get("tool_usage")),
         "tool_requests": "",
+        "tool_router_expected": "",
+        "tool_router_actual": "",
+        "tool_router_recall": _cell(aggregate.get("tool_router_recall")),
+        "tool_router_precision": _cell(aggregate.get("tool_router_precision")),
+        "tool_router_exact": _cell(aggregate.get("tool_router_exact")),
         "memory_hits": aggregate.get("memory_hits") or 0,
         "debate_rounds": _cell(aggregate.get("debate_rounds")),
         "counterfactual_count": aggregate.get("counterfactual_count") or 0,

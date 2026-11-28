@@ -210,6 +210,16 @@ def _rate(correct: int, scored: int) -> float | None:
     return round(correct / scored, 4) if scored else None
 
 
+def _summarize_judge_modes(cases: list[dict]) -> str:
+    """Actual judge modes across cases, e.g. ``rules:12`` or ``deepseek:3,rules:9``."""
+    counts: dict[str, int] = {}
+    for case in cases:
+        mode = str(case.get("judge_mode") or "")
+        if mode:
+            counts[mode] = counts.get(mode, 0) + 1
+    return ",".join(f"{mode}:{counts[mode]}" for mode in sorted(counts))
+
+
 def _percentile(values: list[float], quantile: float) -> float | None:
     if not values:
         return None
@@ -228,7 +238,7 @@ def _percentile(values: list[float], quantile: float) -> float | None:
     )
 
 
-def run() -> dict:
+def run(*, use_llm_judge: bool = False) -> dict:
     initial_random_state = random.getstate()
     try:
         with tempfile.TemporaryDirectory(prefix="acis-delivery-eval-") as temp_dir:
@@ -248,7 +258,7 @@ def run() -> dict:
                     with _fixed_simulation_clock(sensor_anomaly, weather_module):
                         orchestrator = orchestrator_type(
                             use_langgraph=True,
-                            use_llm_judge=False,
+                            use_llm_judge=use_llm_judge,
                             use_llm_critic=False,
                         )
                         cases: list[dict] = []
@@ -349,7 +359,7 @@ def run() -> dict:
         "backends": {
             "rag": "memory",
             "kg": "memory",
-            "llm_judge": "disabled",
+            "llm_judge": "enabled" if use_llm_judge else "disabled",
             "llm_critic": "disabled",
             "persist": "0",
         },
@@ -370,6 +380,7 @@ def run() -> dict:
                 "rate": _rate(intent_correct, len(cases)),
             },
             "unscored_cases": len(cases) - len(diagnosis_cases),
+            "judge_mode": _summarize_judge_modes(cases),
             "critic_triggered": sum(case["critic_triggered"] for case in cases),
             "risk_counts": {
                 level: sum(1 for case in cases if case["risk_level"] == level)
@@ -423,7 +434,12 @@ def write_reports(summary: dict, output_dir: Path) -> tuple[Path, Path]:
         "# ACIS 离线农业诊断回归评测",
         "",
         f"- 数据集：`{summary['dataset']}`（{summary['case_count']} 例）",
-        "- 运行模式：RAG=memory / KG=memory / LLM Judge=disabled / LLM Critic=disabled / SQLite 持久化=off",
+        (
+            "- 运行模式：RAG=memory / KG=memory / "
+            f"LLM Judge={summary['backends']['llm_judge']} / "
+            f"LLM Critic={summary['backends']['llm_critic']} / SQLite 持久化=off"
+        ),
+        f"- Judge Mode（实际）：`{aggregate.get('judge_mode') or 'unknown'}`",
         f"- 固定模拟时钟：`{summary['simulation_time']}`；运行延迟仍按实际执行耗时测量。",
         "- 结果边界：这些是工程回归夹具，不是人工确认标签或真实田间诊断质量评测。",
         "- 计分：按夹具的参考意图选择 Diagnosis Accuracy 分母；另报系统实际意图准确率。病名只做裁剪前缀规范化后的精确匹配。",
@@ -474,16 +490,28 @@ def write_reports(summary: dict, output_dir: Path) -> tuple[Path, Path]:
     return json_path, md_path
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="ACIS offline delivery evaluation")
     parser.add_argument(
         "--output-dir",
         default=str(ROOT / "reports" / "delivery_eval"),
         help="report output directory (default: reports/delivery_eval)",
     )
-    args = parser.parse_args(argv)
+    parser.add_argument(
+        "--llm-judge",
+        action="store_true",
+        help="use the LLM Judge; without this flag the Judge runs in rules mode",
+    )
+    return parser
 
-    summary = run()
+
+def main(argv: list[str] | None = None) -> int:
+    from acis.config import load_env
+
+    load_env()
+    args = build_parser().parse_args(argv)
+
+    summary = run(use_llm_judge=args.llm_judge)
     json_path, md_path = write_reports(summary, Path(args.output_dir))
     diagnosis = summary["aggregate"]["diagnosis_accuracy"]
     top3 = summary["aggregate"]["top3_accuracy"]

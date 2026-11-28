@@ -19,6 +19,16 @@ Usage from the repo root::
         --input reports/phase4_2_real_agent/raw_results.json \\
         --pilot-reference phase4_1_pilot_results.json \\
         --output reports/phase4_2_real_agent/stability_report.md
+
+Or, without a hand-built raw-results payload, directly from the per-case
+output of scripts.run_challenge_evaluation (--arm-root is repeatable; each
+root is either one run dir containing <arm>/ subdirs or a parent dir
+containing <label>/<arm>/ subdirs)::
+
+    python -m scripts.generate_stability_report \\
+        --arm-root results/l2-3seeds \\
+        --output results/l2-3seeds/stability_report.md \\
+        --metrics-json results/l2-3seeds/stability_metrics.json
 """
 
 from __future__ import annotations
@@ -70,7 +80,19 @@ METRIC_LABELS: dict[str, str] = {
     "label_ece": "label_ece",
     "ece": "factor_ece (legacy ece)",
     "abstention_rate": "abstention_rate",
+    "factor_coverage": "factor_coverage",
+    "factor_coverage_level": "factor_coverage_level",
+    "factor_ece": "factor_ece (legacy ece)",
 }
+
+#: Explicit factor-coverage metrics. The legacy accuracy / coherence / ece
+#: keys keep their values; these keys name the same measurements so the
+#: report states factor_coverage without relying on a historical alias.
+FACTOR_METRICS: tuple[str, ...] = (
+    "factor_coverage",
+    "factor_coverage_level",
+    "factor_ece",
+)
 
 #: Metrics shown in the per-configuration measurement table. Only the
 #: historical ranking keys are compared with the Phase 4.1 pilot.
@@ -181,6 +203,9 @@ def aggregate_scored(
             "abstention_rate": None,
             "coherence": None,
             "label_ece": None,
+            "factor_coverage": None,
+            "factor_coverage_level": None,
+            "factor_ece": None,
         }
     coverage = [float(row["coverage"]) for row in scored if row["coverage"] is not None]
     levels = [float(row["coherence"]) for row in scored if row["coherence"] is not None]
@@ -223,6 +248,46 @@ def aggregate_scored(
         ),
         "coherence": _mean_optional(levels),
         "label_ece": label_ece,
+        "factor_coverage": _mean_optional(coverage),
+        "factor_coverage_level": _mean_optional(levels),
+        "factor_ece": factor_ece,
+    }
+
+
+def build_metrics_payload(
+    results: list[dict[str, Any]],
+    *,
+    use_llm: bool,
+) -> dict[str, Any]:
+    """Machine-readable per-config Mean / Std, incl. explicit factor_coverage."""
+    grouped = group_records(results)
+    index = scored_index(results, use_llm=use_llm)
+    seeds = sorted({key[0] for key in grouped})
+    configs: dict[str, dict[str, dict[str, float | None]]] = {}
+    factor_scored: dict[str, int] = {}
+    for config in CONFIG_ORDER:
+        per_metric: dict[str, list[float | None]] = {
+            metric: [] for metric in METRICS + FACTOR_METRICS
+        }
+        scored_cases = 0
+        for seed in seeds:
+            records = grouped.get((seed, config), [])
+            if not records:
+                continue
+            rows = [index[_record_key(record)] for record in records]
+            aggregate = aggregate_scored(rows)
+            for metric in per_metric:
+                per_metric[metric].append(aggregate[metric])
+            scored_cases += sum(1 for row in rows if row["coverage"] is not None)
+        configs[config] = {
+            metric: {"mean": _mean(values), "std": _std(values)}
+            for metric, values in per_metric.items()
+        }
+        factor_scored[config] = scored_cases
+    return {
+        "seeds": seeds,
+        "configs": configs,
+        "factor_scored_cases": factor_scored,
     }
 
 
@@ -265,6 +330,175 @@ def load_pilot_reference(path: Path) -> dict[str, Any]:
     if not path.exists():
         raise ValueError(f"pilot reference missing at {path}")
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+#: Pilot reference used when none is supplied (arm-root input mode).
+EMPTY_PILOT: dict[str, Any] = {
+    "configs": {},
+    "observed_rankings": {},
+    "source": "none (no pilot reference supplied)",
+}
+
+
+def _arm_config_map() -> dict[str, str]:
+    """Arm directory name -> config label, validated against the producer."""
+    from scripts.run_challenge_evaluation import CHALLENGE_ARMS
+
+    mapping = {
+        arm: config for config, arm in CONFIG_ARM_MAP.items() if arm in CHALLENGE_ARMS
+    }
+    if len(mapping) != len(CONFIG_ARM_MAP):
+        raise ValueError(
+            "scripts.run_challenge_evaluation.CHALLENGE_ARMS no longer exposes "
+            f"every arm in CONFIG_ARM_MAP: {sorted(CONFIG_ARM_MAP)}"
+        )
+    return mapping
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _manifest_seed(arm_dir: Path, run_dir: Path) -> int | None:
+    """Seed recorded by the producer, arm-level manifest first."""
+    for manifest_path in (arm_dir / "run_manifest.json", run_dir / "run_manifest.json"):
+        if not manifest_path.is_file():
+            continue
+        seed = _read_json(manifest_path).get("seed")
+        if seed is None:
+            continue
+        try:
+            return int(seed)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _seed_from_label(label: str | None) -> int | None:
+    """Seed encoded in a run directory name such as seed7, seed42, or 7."""
+    if not label:
+        return None
+    text = label.strip().lower()
+    if text.startswith("seed"):
+        text = text[len("seed") :]
+    return int(text) if text.isdigit() else None
+
+
+def _resolve_seed(arm_dir: Path, run_dir: Path, label: str | None) -> int:
+    seed = _manifest_seed(arm_dir, run_dir)
+    if seed is None:
+        seed = _seed_from_label(label)
+    if seed is None:
+        raise ValueError(
+            f"cannot determine seed for {arm_dir}: no seed in run_manifest.json "
+            "and no seed<N> label in the run directory name"
+        )
+    return seed
+
+
+def _discover_arm_dirs(
+    root: Path, arm_map: dict[str, str]
+) -> list[tuple[Path, Path, str | None]]:
+    """Return (arm_dir, run_dir, label) for every known arm under root.
+
+    A root that itself holds <arm>/ subdirs is one run dir; otherwise its
+    subdirs are treated as labeled run dirs holding <arm>/ subdirs.
+    Directory names unknown to the producer are skipped.
+    """
+    if not root.is_dir():
+        raise ValueError(f"arm root is not a directory: {root}")
+    direct = sorted(
+        child for child in root.iterdir() if child.is_dir() and child.name in arm_map
+    )
+    if direct:
+        return [(arm_dir, root, root.name) for arm_dir in direct]
+    discovered: list[tuple[Path, Path, str | None]] = []
+    for label_dir in sorted(child for child in root.iterdir() if child.is_dir()):
+        for arm_dir in sorted(
+            child for child in label_dir.iterdir() if child.is_dir()
+        ):
+            if arm_dir.name in arm_map:
+                discovered.append((arm_dir, label_dir, label_dir.name))
+    return discovered
+
+
+def load_arm_results(
+    arm_roots: list[Path],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Synthesize the stability payload from run_challenge_evaluation dirs.
+
+    Each root must yield at least one <arm>/<case_id>.json tree; the seed
+    comes from the producer's run_manifest.json (arm-level first), then from
+    digits in the labeled run directory name. case_index is the record's
+    0-based position after sorting the arm's case files by name, so the
+    ordering is stable across runs. Unknown arm directories are skipped.
+    """
+    arm_map = _arm_config_map()
+    results: list[dict[str, Any]] = []
+    seen: set[tuple[int, str, int]] = set()
+    seeds: set[int] = set()
+    configs_present: set[str] = set()
+    for raw_root in arm_roots:
+        root = Path(raw_root)
+        for arm_dir, run_dir, label in _discover_arm_dirs(root, arm_map):
+            case_paths = sorted(
+                (
+                    path
+                    for path in arm_dir.glob("*.json")
+                    if path.is_file() and path.name != "run_manifest.json"
+                ),
+                key=lambda path: path.name,
+            )
+            if not case_paths:
+                continue
+            seed = _resolve_seed(arm_dir, run_dir, label)
+            config = arm_map[arm_dir.name]
+            for case_index, case_path in enumerate(case_paths):
+                payload = _read_json(case_path)
+                key = (seed, config, case_index)
+                if key in seen:
+                    raise ValueError(f"duplicate case {key} in arm root {root}")
+                seen.add(key)
+                results.append(
+                    {
+                        "seed": seed,
+                        "config": config,
+                        "case_index": case_index,
+                        "case_id": payload.get("case_id") or case_path.stem,
+                        "difficulty": payload.get("difficulty"),
+                        "ground_truth": payload.get("ground_truth"),
+                        "expected_key_factors": payload.get("expected_key_factors"),
+                        "decision": payload.get("decision"),
+                        "confidence": payload.get("confidence"),
+                        "judge_mode": payload.get("judge_mode"),
+                        "judge_runtime": payload.get("judge_runtime") or {},
+                        "reasoning_trace": payload.get("reasoning_trace"),
+                        "summary": payload.get("summary"),
+                        "action_plan": payload.get("action_plan") or [],
+                    }
+                )
+            seeds.add(seed)
+            configs_present.add(config)
+    if not results:
+        raise ValueError(
+            "no arm results found under: "
+            + ", ".join(str(root) for root in arm_roots)
+        )
+    results.sort(
+        key=lambda record: (
+            int(record["seed"]),
+            CONFIG_ORDER.index(str(record["config"])),
+            int(record["case_index"]),
+        )
+    )
+    manifest = {
+        "started": "arm roots: " + ", ".join(str(root) for root in arm_roots),
+        "configs": [config for config in CONFIG_ORDER if config in configs_present],
+        "seeds": sorted(seeds),
+        "source": "scripts/run_challenge_evaluation.py arm directories",
+        "arm_roots": [str(root) for root in arm_roots],
+    }
+    return results, manifest
 
 
 def render_report(
@@ -313,10 +547,11 @@ def render_report(
         "| config | metric | mean | std |",
         "|---|---|---|---|",
     ]
+    table_metrics: tuple[str, ...] = METRICS + FACTOR_METRICS
     per_config_values: dict[str, dict[str, list[float | None]]] = {}
     for config in CONFIG_ORDER:
         per_config_values[config] = {
-            metric: [] for metric in METRICS
+            metric: [] for metric in table_metrics
         }
         for seed in seeds:
             records = grouped.get((seed, config), [])
@@ -325,7 +560,7 @@ def render_report(
             aggregate = aggregate_scored(
                 [index[_record_key(record)] for record in records]
             )
-            for metric in METRICS:
+            for metric in table_metrics:
                 per_config_values[config][metric].append(aggregate[metric])
     for config in CONFIG_ORDER:
         for metric in METRICS:
@@ -377,6 +612,49 @@ def render_report(
             f"{'–' if fallback_rate is None else f'{fallback_rate:.2f}%'} | "
             f"{unknown} | {reason_text} |"
         )
+
+    factor_scored = {
+        config: sum(
+            1
+            for seed in seeds
+            for record in grouped.get((seed, config), [])
+            if index[_record_key(record)]["coverage"] is not None
+        )
+        for config in CONFIG_ORDER
+    }
+    lines += [
+        "",
+        "## 1c. factor_coverage (explicit metric)",
+        "",
+        (
+            "factor_coverage = share of expected key factors covered by a "
+            "run (alias of the legacy accuracy key); factor_coverage_level "
+            "is its quantized 0-3 level (legacy coherence); factor_ece is "
+            "the factor-level calibration error (legacy ece). Mean and "
+            "population std are computed across seeds; a record without "
+            "expected_key_factors contributes no value."
+        ),
+        "",
+        "| config | metric | mean | std | scored cases |",
+        "|---|---|---|---|---|",
+    ]
+    for config in CONFIG_ORDER:
+        for metric in FACTOR_METRICS:
+            values = per_config_values[config][metric]
+            lines.append(
+                f"| {config} | {METRIC_LABELS[metric]} | "
+                f"{_fmt(_mean(values))} | {_fmt(_std(values))} | "
+                f"{factor_scored[config]} |"
+            )
+    if not any(factor_scored.values()):
+        lines += [
+            "",
+            (
+                "factor_coverage: N/A — no expected_key_factors in the "
+                "input records, so the metric is not measured (legacy "
+                "result files stay readable and the script still completes)."
+            ),
+        ]
 
     if group_by == "difficulty_category":
         lines += [
@@ -560,18 +838,35 @@ def render_report(
 
 def build_report(
     *,
-    input_path: Path,
-    pilot_path: Path,
+    input_path: Path | None = None,
+    pilot_path: Path | None = None,
     output_path: Path,
     use_llm: bool,
     comparison_mode: str = "pilot_reference",
     group_by: str = "none",
+    metrics_json_path: Path | None = None,
+    arm_roots: list[Path] | None = None,
 ) -> Path:
-    """Load results, aggregate, and write the stability report."""
-    data = json.loads(input_path.read_text(encoding="utf-8"))
-    results = data.get("results", [])
-    manifest = data.get("manifest", {})
-    pilot = load_pilot_reference(pilot_path)
+    """Load results, aggregate, and write the stability report.
+
+    Either input_path (a hand-built payload JSON) or arm_roots (per-case dirs
+    written by scripts.run_challenge_evaluation) supplies the records;
+    arm_roots wins when both are given. Without pilot_path the Phase 4.1
+    reference is treated as empty, so only the measured orderings are shown.
+    """
+    if arm_roots:
+        results, manifest = load_arm_results([Path(root) for root in arm_roots])
+    elif input_path is not None:
+        data = json.loads(input_path.read_text(encoding="utf-8"))
+        results = data.get("results", [])
+        manifest = data.get("manifest", {})
+    else:
+        raise ValueError("either input_path or arm_roots is required")
+    pilot = (
+        load_pilot_reference(pilot_path)
+        if pilot_path is not None
+        else dict(EMPTY_PILOT)
+    )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(
         render_report(
@@ -584,6 +879,17 @@ def build_report(
         ),
         encoding="utf-8",
     )
+    if metrics_json_path is not None:
+        metrics_json_path.parent.mkdir(parents=True, exist_ok=True)
+        metrics_json_path.write_text(
+            json.dumps(
+                build_metrics_payload(results, use_llm=use_llm),
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
     return output_path
 
 
@@ -595,18 +901,34 @@ def build_parser() -> argparse.ArgumentParser:
         "--input",
         default=str(ROOT / "reports" / "phase4_2_real_agent" /
                     "raw_results.json"),
-        help="Phase 4.2-R raw results JSON",
+        help="Phase 4.2-R raw results JSON (ignored when --arm-root is given)",
+    )
+    parser.add_argument(
+        "--arm-root",
+        action="append",
+        default=None,
+        metavar="PATH",
+        help="per-case output of scripts/run_challenge_evaluation, either one "
+        "run dir containing <arm>/ subdirs or a parent dir containing "
+        "<label>/<arm>/ subdirs; repeatable for several seed dirs",
     )
     parser.add_argument(
         "--pilot-reference",
-        default="phase4_1_pilot_results.json",
-        help="Phase 4.1 pilot reference JSON (recorded observations)",
+        default=None,
+        help="Phase 4.1 pilot reference JSON (recorded observations); "
+        "omitted means an empty reference (measurements only)",
     )
     parser.add_argument(
         "--output",
         default=str(ROOT / "reports" / "phase4_2_real_agent" /
                     "stability_report.md"),
         help="markdown report path",
+    )
+    parser.add_argument(
+        "--metrics-json",
+        default=None,
+        help="optional JSON path with per-config Mean / Std including "
+        "factor_coverage (machine-readable sidecar)",
     )
     parser.add_argument(
         "--use-llm",
@@ -640,19 +962,24 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     use_llm = args.use_llm and not args.rules_only
+    arm_roots = [Path(root) for root in args.arm_root] if args.arm_root else None
     try:
         report = build_report(
-            input_path=Path(args.input),
-            pilot_path=Path(args.pilot_reference),
+            input_path=None if arm_roots else Path(args.input),
+            pilot_path=Path(args.pilot_reference) if args.pilot_reference else None,
             output_path=Path(args.output),
             use_llm=use_llm,
             comparison_mode=args.comparison_mode,
             group_by=args.group_by,
+            metrics_json_path=Path(args.metrics_json) if args.metrics_json else None,
+            arm_roots=arm_roots,
         )
     except (ValueError, OSError) as exc:
         print(f"error: {exc}")
         return 1
     print(f"stability report written -> {report}")
+    if args.metrics_json:
+        print(f"stability metrics json written -> {args.metrics_json}")
     return 0
 
 

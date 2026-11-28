@@ -10,6 +10,7 @@ dicts and never imports agent, planner, or tool-router code.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -46,6 +47,11 @@ class CaseMetrics:
     judge_total_tokens: int = 0
     judge_mode: str = ""
     use_langgraph: bool | None = None
+    tool_router_expected: tuple[str, ...] = ()
+    tool_router_actual: tuple[str, ...] | None = None
+    tool_router_recall: float | None = None
+    tool_router_precision: float | None = None
+    tool_router_exact: float | None = None
 
 
 def compute_trace_metrics(
@@ -57,6 +63,7 @@ def compute_trace_metrics(
     debate_on: bool = True,
     capability_scores: dict[str, float] | None = None,
     use_langgraph: bool | None = None,
+    expected_tools: Sequence[str] | None = None,
 ) -> CaseMetrics:
     """Derive one case's metrics from its unified Trace."""
     judge = _judge_payload(trace)
@@ -69,6 +76,9 @@ def compute_trace_metrics(
     decision = str(judge.get("decision", "")) if judge_present else ""
     judge_mode = _extract_judge_mode(judge) if judge_present else ""
     actual_use_langgraph = _resolve_use_langgraph(judge, use_langgraph)
+    router_expected = _expected_tools(expected_tools)
+    router_actual = _routed_tools(trace)
+    routing = _tool_router_scores(router_expected, router_actual)
     confidence_value = judge.get("confidence")
     if judge_present and confidence_value is not None:
         confidence = validate_confidence(
@@ -96,6 +106,11 @@ def compute_trace_metrics(
         judge_total_tokens=int(token_usage.get("judge_total_tokens", 0)),
         judge_mode=judge_mode,
         use_langgraph=actual_use_langgraph,
+        tool_router_expected=router_expected,
+        tool_router_actual=router_actual,
+        tool_router_recall=routing["recall"],
+        tool_router_precision=routing["precision"],
+        tool_router_exact=routing["exact"],
     )
 
 
@@ -119,6 +134,22 @@ def aggregate_metrics(rows: list[CaseMetrics]) -> dict[str, float | int | None]:
         "average_runtime": _mean([row.runtime_seconds for row in rows]),
         "planner_usage": _mean([row.planner_usage for row in rows]),
         "tool_usage": _mean([row.tool_usage for row in rows]),
+        "tool_router_cases": sum(
+            1 for row in rows if row.tool_router_recall is not None
+        ),
+        "tool_router_recall": _mean(
+            [row.tool_router_recall for row in rows if row.tool_router_recall is not None]
+        ),
+        "tool_router_precision": _mean(
+            [
+                row.tool_router_precision
+                for row in rows
+                if row.tool_router_precision is not None
+            ]
+        ),
+        "tool_router_exact": _mean(
+            [row.tool_router_exact for row in rows if row.tool_router_exact is not None]
+        ),
         "memory_hits": sum(row.memory_hits for row in rows),
         "debate_rounds": _mean([float(row.debate_rounds) for row in rows]),
         "counterfactual_count": sum(row.counterfactual_count for row in rows),
@@ -214,6 +245,63 @@ def _collective_omission_count(trace: Trace) -> int:
     judge = _judge_payload(trace)
     omission = judge.get("judge_analysis", {}).get("collective_omission", {})
     return len(omission.get("ignored_candidates", []))
+
+
+def _expected_tools(values: Sequence[str] | None) -> tuple[str, ...]:
+    """Normalize a dataset case's ``expected_tools`` into an ordered tuple."""
+    if not isinstance(values, (list, tuple)):
+        return ()
+    names: list[str] = []
+    for value in values:
+        name = str(value).strip()
+        if name and name not in names:
+            names.append(name)
+    return tuple(names)
+
+
+def _routed_tools(trace: Trace) -> tuple[str, ...] | None:
+    """Actually routed tool names from the ``tool_router`` stage.
+
+    Returns ``None`` when this Trace cannot answer the question: no
+    ``tool_router`` event, or a legacy payload that only carries a request
+    count instead of the serialized requests.
+    """
+    events = trace.by_stage("tool_router")
+    if not events:
+        return None
+    requests = events[0].payload.get("requests")
+    if not isinstance(requests, list):
+        return None
+    names: list[str] = []
+    for request in requests:
+        name = request.get("tool_name") if isinstance(request, dict) else None
+        if isinstance(name, str) and name and name not in names:
+            names.append(name)
+    return tuple(names)
+
+
+def _tool_router_scores(
+    expected: tuple[str, ...],
+    actual: tuple[str, ...] | None,
+) -> dict[str, float | None]:
+    """Compare routed tools against the dataset's ``expected_tools``.
+
+    ``None`` means "not measurable" (no expected tools, or a Trace without
+    usable routing data) and is excluded from the aggregate denominator.
+    Recall is the size of the expected/actual intersection over the expected
+    set; precision is the same intersection over the actual set (``None``
+    when nothing was routed); exact is 1.0 only when both sets are equal.
+    """
+    if actual is None or not expected:
+        return {"recall": None, "precision": None, "exact": None}
+    expected_set = set(expected)
+    actual_set = set(actual)
+    matched = expected_set & actual_set
+    return {
+        "recall": len(matched) / len(expected_set),
+        "precision": len(matched) / len(actual_set) if actual_set else None,
+        "exact": 1.0 if expected_set == actual_set else 0.0,
+    }
 
 
 def summarize_judge_modes(rows: list[CaseMetrics]) -> str:

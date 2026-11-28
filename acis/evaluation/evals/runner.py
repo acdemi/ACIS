@@ -221,6 +221,7 @@ def _run_case(
             case_id=case.id,
             runtime_seconds=runtime,
             expected=case.ground_truth,
+            expected_tools=_expected_tools(case),
             debate_on=config.debate_on,
             capability_scores=capability_scores,
             use_langgraph=actual_use_langgraph,
@@ -228,6 +229,14 @@ def _run_case(
         return metrics, trace
     finally:
         sensor_anomaly.ANOMALIES.pop("gh-a", None)
+
+
+def _expected_tools(case: EvalCase) -> list[str] | None:
+    """Return the dataset case's ``expected_tools`` (None when absent)."""
+    values = case.raw.get("expected_tools")
+    if not isinstance(values, list):
+        return None
+    return [str(value) for value in values]
 
 
 def _write_trace_files(traces: list[Trace], output_dir: Path) -> Path:
@@ -318,6 +327,11 @@ def build_parser() -> argparse.ArgumentParser:
     _add_toggle(parser, "counterfactual", True)
     parser.add_argument("--output-dir", default=EvalConfig.output_dir)
     parser.add_argument(
+        "--llm-judge",
+        action="store_true",
+        help="use the LLM Judge; without this flag the Judge runs in rules mode",
+    )
+    parser.add_argument(
         "--rules-only",
         action="store_true",
         help="use the rules orchestration path instead of LangGraph",
@@ -348,6 +362,7 @@ def config_from_args(args: argparse.Namespace) -> EvalConfig:
         counterfactual_on=args.counterfactual_on,
         output_dir=args.output_dir,
         use_langgraph=not args.rules_only,
+        use_llm_judge=args.llm_judge,
         seed=args.seed,
         max_cases=args.max_cases,
         save_traces=args.save_traces,
@@ -357,6 +372,8 @@ def config_from_args(args: argparse.Namespace) -> EvalConfig:
 def _report_run(result: EvaluationResult) -> None:
     print(f"evaluation complete: {len(result.rows)} cases")
     print(f"  label_accuracy={result.aggregate.get('label_accuracy')}")
+    print(f"  judge_mode={result.aggregate.get('judge_mode') or 'unknown'}")
+    print(f"  tool_router_recall={result.aggregate.get('tool_router_recall')}")
     print(f"  metrics.csv: {result.csv_path}")
     print(f"  summary.md:  {result.summary_path}")
     if result.trace_dir is not None:
