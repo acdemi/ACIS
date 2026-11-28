@@ -12,6 +12,14 @@ openai>=1.0.0
 # Orchestrator graph runtime
 langgraph>=0.2.0
 
+# Experiment definitions (acis/evaluation/experiments/schema.py imports yaml)
+PyYAML>=6.0
+
+# Optional, deliberately NOT installed by default:
+#   chronos-forecasting + torch —— acis/reasoning/rule_engine/sensor_anomaly.py 的 L3 层
+#   （函数内 import chronos，缺依赖时自动回退线性回归，engine="linear_regression_fallback"）。
+#   需要真实 L3 预测时手工安装：pip install chronos-forecasting torch
+
 # API
 fastapi>=0.111.0
 uvicorn[standard]>=0.30.0

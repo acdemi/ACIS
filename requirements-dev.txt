@@ -1,0 +1,10 @@
+# Test / lint tooling. This is the set CI installs and the set the Docker
+# verification image needs on top of its lean runtime (requirements.docker.txt).
+#   pip install -r requirements-dev.txt
+# Full-fat local runtime (torch / transformers / scikit-learn) stays in
+# requirements.txt and is NOT required to run the test suite.
+-r requirements.docker.txt
+numpy>=1.26.0
+pytest>=8.0.0
+ruff>=0.6.0
+matplotlib>=3.8.0
