@@ -26,6 +26,7 @@ configuration, or the Phase 3 benchmark cases.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 from collections.abc import Mapping, Sequence
@@ -43,6 +44,13 @@ from acis.core.decision import (
 from acis.core.decision import (
     normalize_decision_label as _shared_normalize_decision_label,
 )
+
+logger = logging.getLogger(__name__)
+
+#: Provenance markers for the factor-coverage judgment.
+COVERAGE_MODE_LLM: str = "llm"
+COVERAGE_MODE_RULE: str = "rule"
+COVERAGE_MODE_RULE_FALLBACK: str = "rule_fallback"
 
 #: Legal probe group labels for the challenge set (``benchmarks/
 #: challenge_set_v1.json``).
@@ -226,14 +234,10 @@ def calc_factor_scores(
     Returns:
         ``(coverage in [0.0, 1.0], coherence in [0, 3])``.
     """
-    if not expected_factors:
-        raise ChallengeScoringError(
-            "expected_factors must be a non-empty sequence"
-        )
-    coverage = _factor_coverage(agent_output, expected_factors, use_llm=use_llm)
-    covered = sum(1 for factor in expected_factors if coverage.get(factor, False))
-    fraction = covered / len(expected_factors)
-    return fraction, min(3, int(fraction * 3 + 0.5))
+    fraction, level, _, _ = calc_factor_scores_detail(
+        agent_output, expected_factors, use_llm=use_llm
+    )
+    return fraction, level
 
 
 def calc_factor_coverage(
@@ -257,13 +261,10 @@ def calc_factor_coverage(
     Returns:
         Coverage fraction in ``[0.0, 1.0]``.
     """
-    if not expected_factors:
-        raise ChallengeScoringError(
-            "expected_factors must be a non-empty sequence"
-        )
-    coverage = _factor_coverage(agent_output, expected_factors, use_llm=use_llm)
-    covered = sum(1 for factor in expected_factors if coverage.get(factor, False))
-    return covered / len(expected_factors)
+    fraction, _, _ = calc_factor_coverage_detail(
+        agent_output, expected_factors, use_llm=use_llm
+    )
+    return fraction
 
 
 def calc_reasoning_coherence(
@@ -300,35 +301,44 @@ def calc_reasoning_coherence(
     Returns:
         Coherence score in ``[0, 3]``.
     """
-    if not expected_factors:
-        raise ChallengeScoringError(
-            "expected_factors must be a non-empty sequence"
-        )
-    coverage = _factor_coverage(agent_output, expected_factors, use_llm=use_llm)
-    covered = sum(1 for factor in expected_factors if coverage.get(factor, False))
-    fraction = covered / len(expected_factors)
-    return min(3, int(fraction * 3 + 0.5))
+    _, level, _, _ = calc_factor_scores_detail(
+        agent_output, expected_factors, use_llm=use_llm
+    )
+    return level
 
 
-def _factor_coverage(
+def _factor_coverage_detail(
     agent_output: Any,
     expected_factors: Sequence[str],
     *,
     use_llm: bool,
-) -> dict[str, bool]:
-    """Per-factor coverage of the final user-visible decision output.
+) -> tuple[dict[str, bool], str, str | None]:
+    """Per-factor coverage plus its provenance (llm / rule / rule_fallback).
 
     ``action_plan`` is a formal structured output field, so a non-empty action
     plan covers that factor without relying on keyword presence. Other factors
     are judged from decision, reasoning, and action-plan text.
     """
     output_text = _reasoning_text(agent_output)
+    coverage_mode = COVERAGE_MODE_RULE
+    fallback_reason_code: str | None = None
     if use_llm and os.environ.get("DEEPSEEK_API_KEY", "").strip():
         try:
             coverage = _llm_factor_coverage(
                 output_text, list(expected_factors)
             )
-        except Exception:  # noqa: BLE001  fallback is the documented contract
+            coverage_mode = COVERAGE_MODE_LLM
+        except Exception as exc:  # noqa: BLE001  fallback is the documented contract
+            coverage_mode = COVERAGE_MODE_RULE_FALLBACK
+            fallback_reason_code = (
+                f"llm_factor_coverage_failed:{type(exc).__name__}"
+            )
+            logger.warning(
+                "LLM factor coverage failed (%s): %s: %s",
+                fallback_reason_code,
+                type(exc).__name__,
+                str(exc)[:300],
+            )
             coverage = _rule_factor_coverage(output_text, expected_factors)
     else:
         coverage = _rule_factor_coverage(output_text, expected_factors)
@@ -338,7 +348,64 @@ def _factor_coverage(
         coverage["action_plan"] = isinstance(action_plan, list) and any(
             isinstance(item, str) and item.strip() for item in action_plan
         )
-    return coverage
+    return coverage, coverage_mode, fallback_reason_code
+
+
+def _factor_coverage(
+    agent_output: Any,
+    expected_factors: Sequence[str],
+    *,
+    use_llm: bool,
+) -> dict[str, bool]:
+    """Backward-compatible coverage-only view."""
+    return _factor_coverage_detail(
+        agent_output, expected_factors, use_llm=use_llm
+    )[0]
+
+
+def calc_factor_coverage_detail(
+    agent_output: Any,
+    expected_factors: Sequence[str],
+    *,
+    use_llm: bool = True,
+) -> tuple[float, str, str | None]:
+    """Coverage fraction plus ``(coverage_mode, fallback_reason_code)``.
+
+    The legacy :func:`calc_factor_coverage` keeps returning a plain float; this
+    additive view lets reports record whether the LLM or the rule fallback
+    produced the number.
+    """
+    if not expected_factors:
+        raise ChallengeScoringError(
+            "expected_factors must be a non-empty sequence"
+        )
+    coverage, coverage_mode, fallback_reason_code = _factor_coverage_detail(
+        agent_output, expected_factors, use_llm=use_llm
+    )
+    covered = sum(1 for factor in expected_factors if coverage.get(factor, False))
+    return (
+        covered / len(expected_factors),
+        coverage_mode,
+        fallback_reason_code,
+    )
+
+
+def calc_factor_scores_detail(
+    agent_output: Any,
+    expected_factors: Sequence[str],
+    *,
+    use_llm: bool = True,
+) -> tuple[float, int, str, str | None]:
+    """``(coverage, coherence, coverage_mode, fallback_reason_code)``."""
+    fraction, coverage_mode, fallback_reason_code = calc_factor_coverage_detail(
+        agent_output, expected_factors, use_llm=use_llm
+    )
+    return (
+        fraction,
+        min(3, int(fraction * 3 + 0.5)),
+        coverage_mode,
+        fallback_reason_code,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -510,8 +577,13 @@ __all__ = [
     "ChallengeScoringError",
     "calc_abstention_rate",
     "calc_confidence_calibration",
+    "COVERAGE_MODE_LLM",
+    "COVERAGE_MODE_RULE",
+    "COVERAGE_MODE_RULE_FALLBACK",
     "calc_factor_coverage",
+    "calc_factor_coverage_detail",
     "calc_factor_scores",
+    "calc_factor_scores_detail",
     "calc_reasoning_coherence",
     "is_abstention",
     "normalize_decision_label",

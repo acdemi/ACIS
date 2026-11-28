@@ -49,7 +49,7 @@ from acis.evaluation.openmetaphysics.evaluation.challenge_scorer import (
     VALID_GROUPS,
     ChallengeScoringError,
     calc_confidence_calibration,
-    calc_factor_scores,
+    calc_factor_scores_detail,
 )
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -82,6 +82,8 @@ class CaseResult:
     judge_mode: str | None
     fallback_state: bool | None
     fallback_reason: str | None
+    coverage_mode: str | None = None
+    coverage_fallback_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -108,6 +110,8 @@ class ArmAggregate:
     judge_modes: dict[str, int]
     fallback_reasons: dict[str, int]
     by_group: dict[str, dict[str, float | int | None]] = field(default_factory=dict)
+    coverage_modes: dict[str, int] = field(default_factory=dict)
+    coverage_fallback_reasons: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -223,11 +227,15 @@ def score_case(
         "action_plan": raw.get("action_plan", []),
     }
     if factors and reasoning_present:
-        factor_coverage, factor_level = calc_factor_scores(
-            output, factors, use_llm=use_llm
-        )
+        (
+            factor_coverage,
+            factor_level,
+            coverage_mode,
+            coverage_fallback_reason,
+        ) = calc_factor_scores_detail(output, factors, use_llm=use_llm)
     else:
         factor_coverage, factor_level = None, None
+        coverage_mode, coverage_fallback_reason = None, None
 
     ground_truth = raw.get("ground_truth")
     label_correct = (
@@ -261,6 +269,8 @@ def score_case(
         judge_mode=str(raw["judge_mode"]) if raw.get("judge_mode") else None,
         fallback_state=fallback_state,
         fallback_reason=fallback_reason,
+        coverage_mode=coverage_mode,
+        coverage_fallback_reason=coverage_fallback_reason,
     )
 
 
@@ -362,6 +372,14 @@ def aggregate_arm(
         grouped = [case for case in scored if case.group == group]
         if grouped:
             by_group[group] = _aggregate_group(grouped)
+    coverage_modes = Counter(
+        case.coverage_mode for case in scored if case.coverage_mode
+    )
+    coverage_reasons: dict[str, int] = {}
+    for case in scored:
+        if case.coverage_fallback_reason:
+            reason = case.coverage_fallback_reason
+            coverage_reasons[reason] = coverage_reasons.get(reason, 0) + 1
     return ArmAggregate(
         arm=arm,
         label=scored[0].arm_label if scored else manifest.get("label", arm),
@@ -383,6 +401,8 @@ def aggregate_arm(
         judge_modes=dict(Counter(case.judge_mode for case in scored if case.judge_mode)),
         fallback_reasons=reasons,
         by_group=by_group,
+        coverage_modes=dict(coverage_modes),
+        coverage_fallback_reasons=coverage_reasons,
     )
 
 
@@ -448,6 +468,23 @@ def render_markdown(
             f"{agg.factor_scored} | {_fmt(agg.factor_coverage)} | "
             f"{_fmt(agg.factor_coverage_level, 2)} |"
         )
+
+    lines += [
+        "",
+        "## Factor Coverage Provenance",
+        "",
+        "| configuration | coverage_mode distribution | fallback reasons |",
+        "|---|---|---|",
+    ]
+    for agg in aggregates:
+        modes = ", ".join(
+            f"{mode}={count}" for mode, count in sorted(agg.coverage_modes.items())
+        ) or "–"
+        reasons = ", ".join(
+            f"{reason}={count}"
+            for reason, count in sorted(agg.coverage_fallback_reasons.items())
+        ) or "–"
+        lines.append(f"| {agg.label} (`{agg.arm}`) | {modes} | {reasons} |")
 
     lines += [
         "",

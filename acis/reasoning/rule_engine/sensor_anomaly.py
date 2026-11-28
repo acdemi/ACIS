@@ -7,9 +7,32 @@ L2: 规则引擎（LSTM-Autoencoder 占位，待后续接入）
 """
 
 import math
+import os
 import random
 import time
-from datetime import datetime, timedelta
+from datetime import timedelta
+
+from acis.utils.clock import now as _clock_now
+
+_MODEL_SEED_ENV = "ACIS_MODEL_SEED"
+_DEFAULT_MODEL_SEED = 42
+
+
+def _model_seed() -> int:
+    """Seed shared by the fitted models; ``ACIS_MODEL_SEED`` overrides 42."""
+    raw = os.environ.get(_MODEL_SEED_ENV, "").strip()
+    if not raw:
+        return _DEFAULT_MODEL_SEED
+    try:
+        return int(raw)
+    except ValueError:
+        return _DEFAULT_MODEL_SEED
+
+
+def _cache_key(gh_id: str) -> tuple[str, int]:
+    """Model cache key: one fitted model per greenhouse and seed."""
+    return (gh_id, _model_seed())
+
 
 GREENHOUSES = {
     "gh-a": {"name": "gh-a (tomato)", "crop": "tomato", "base_temp": 26.0, "base_humidity": 65.0, "base_soil_moisture": 45.0, "base_ph": 6.5, "base_co2": 800.0, "base_light": 25000.0},
@@ -28,7 +51,7 @@ def _n(v, pct=0.02):
 
 def _gen(gh_id, ts=None):
     if ts is None:
-        ts = datetime.now()
+        ts = _clock_now()
     gh = GREENHOUSES.get(gh_id, {})
     if not gh:
         return {}
@@ -49,7 +72,7 @@ def _gen(gh_id, ts=None):
                          "soil_ph": round(ph,2)}, "anomaly_injected": a}
 
 def _hist(gh_id, hours=48):
-    now = datetime.now()
+    now = _clock_now()
     iv = timedelta(minutes=30)
     return [_gen(gh_id, now - iv * i) for i in range(hours * 2, 0, -1)]
 
@@ -75,7 +98,7 @@ def _gen_normal_history(gh_id, n=240):
     """生成 n 个无注入异常的正常读数，用于拟合 Isolation Forest。"""
     saved = ANOMALIES.pop(gh_id, None)
     try:
-        now = datetime.now()
+        now = _clock_now()
         iv = timedelta(minutes=30)
         return [_gen(gh_id, now - iv * i)["readings"] for i in range(n, 0, -1)]
     finally:
@@ -85,22 +108,27 @@ def _gen_normal_history(gh_id, n=240):
 
 def _fit_isolation_forest(gh_id):
     """懒加载并按温室拟合 Isolation Forest；失败返回 None（调用方降级）。"""
-    if gh_id in _IF_TRIED:
-        return _IF_CACHE.get(gh_id)
-    _IF_TRIED.add(gh_id)
+    key = _cache_key(gh_id)
+    if key in _IF_TRIED:
+        return _IF_CACHE.get(key)
+    _IF_TRIED.add(key)
     try:
         import numpy as np
         from sklearn.ensemble import IsolationForest
         X = [_feat_vec(r) for r in _gen_normal_history(gh_id, 240)]
-        model = IsolationForest(n_estimators=100, contamination=0.02, random_state=42)
+        model = IsolationForest(
+            n_estimators=100,
+            contamination=0.02,
+            random_state=_model_seed(),
+        )
         model.fit(X)
         # 以训练分布的 1% 分位为阈值：新点比 99% 正常样本更异常才计分
         thr = float(np.percentile(model.decision_function(X), 1))
-        _IF_CACHE[gh_id] = {"model": model, "thr": thr}
-        _IF_STATUS[gh_id] = "isolation_forest"
+        _IF_CACHE[key] = {"model": model, "thr": thr}
+        _IF_STATUS[key] = "isolation_forest"
     except Exception as e:
-        _IF_STATUS[gh_id] = f"range_check_fallback ({type(e).__name__})"
-    return _IF_CACHE.get(gh_id)
+        _IF_STATUS[key] = f"range_check_fallback ({type(e).__name__})"
+    return _IF_CACHE.get(key)
 
 
 def _get_chronos():
@@ -185,13 +213,16 @@ _LSTM_EPOCHS = 30
 
 def _train_lstm_ae(gh_id):
     """按温室在正常时序上训练 LSTM-Autoencoder；失败返回 None（调用方降级）。"""
-    if gh_id in _LSTM_TRIED:
-        return _LSTM_CACHE.get(gh_id)
-    _LSTM_TRIED.add(gh_id)
+    key = _cache_key(gh_id)
+    if key in _LSTM_TRIED:
+        return _LSTM_CACHE.get(key)
+    _LSTM_TRIED.add(key)
     try:
         import numpy as np
         import torch
         from torch import nn
+
+        torch.manual_seed(_model_seed())
 
         class _LSTMAE(nn.Module):
             def __init__(self, n_feat, hidden):
@@ -232,11 +263,11 @@ def _train_lstm_ae(gh_id):
             recon = model(X)
             errs = torch.mean((recon - X) ** 2, dim=(1, 2)).numpy()
         err_thr = float(np.percentile(errs, 99))
-        _LSTM_CACHE[gh_id] = {"model": model, "mean": mean, "std": std, "thr": err_thr}
-        _LSTM_STATUS[gh_id] = "lstm_autoencoder"
+        _LSTM_CACHE[key] = {"model": model, "mean": mean, "std": std, "thr": err_thr}
+        _LSTM_STATUS[key] = "lstm_autoencoder"
     except Exception as e:
-        _LSTM_STATUS[gh_id] = f"rule_based_fallback ({type(e).__name__})"
-    return _LSTM_CACHE.get(gh_id)
+        _LSTM_STATUS[key] = f"rule_based_fallback ({type(e).__name__})"
+    return _LSTM_CACHE.get(key)
 
 
 class Layer1:
@@ -468,3 +499,21 @@ def get_detection_architecture():
             ],
             "weights": {"L1": 0.3, "L2": 0.4, "L3": 0.3},
             "thresholds": {"warning": 0.3, "critical": 0.7}}
+
+
+def clear_model_caches() -> None:
+    """Drop fitted models and availability probes between eval arms/runs.
+
+    The caches are process-global by design (training is expensive); clearing
+    them explicitly prevents one ablation arm from reusing another arm's fit.
+    """
+    _IF_CACHE.clear()
+    _IF_TRIED.clear()
+    _IF_STATUS.clear()
+    _LSTM_CACHE.clear()
+    _LSTM_TRIED.clear()
+    _LSTM_STATUS.clear()
+    global _CHRONOS, _CHRONOS_TRIED, _CHRONOS_STATUS
+    _CHRONOS = None
+    _CHRONOS_TRIED = False
+    _CHRONOS_STATUS = "not_loaded"

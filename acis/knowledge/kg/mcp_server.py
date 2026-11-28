@@ -20,10 +20,10 @@
 from mcp.server.fastmcp import FastMCP
 
 from acis.knowledge.kg.adapter import (
-    NEO4J_URI,
     _neo4j_available,
     _parse_base_info,
     _query_neo4j,
+    neo4j_uri,
 )
 
 mcp = FastMCP("agri-knowledge-graph")
@@ -309,7 +309,7 @@ def get_kg_status() -> dict:
     available = _neo4j_available()
     status = {
         "neo4j_connected": available,
-        "neo4j_uri": NEO4J_URI,
+        "neo4j_uri": neo4j_uri(),
         "fallback_available": True,
         "mode": "neo4j" if available else "fallback",
     }

@@ -25,6 +25,7 @@ Env:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from datetime import datetime
@@ -32,6 +33,8 @@ from typing import Any
 
 from acis.config import resolve_path
 from acis.knowledge.rag.knowledge_base import _DISEASE_KEYWORDS, CROP_MAP, DISEASE_DB
+
+logger = logging.getLogger(__name__)
 
 # ============================================================
 # 作物归一化
@@ -193,11 +196,46 @@ def _memory_kg(crop: str, query: str, top_k: int = 3) -> dict[str, Any]:
 # Neo4j 后端：真实 AgriKG 图谱检索
 # ============================================================
 
-NEO4J_URI = os.environ.get("NEO4J_URI", "bolt://localhost:7687")
-NEO4J_USER = os.environ.get("NEO4J_USER", "neo4j")
-NEO4J_PASSWORD = os.environ.get("NEO4J_PASSWORD", "").strip()
+NEO4J_URI_DEFAULT = "bolt://localhost:7687"
+NEO4J_USER_DEFAULT = "neo4j"
+
+
+def neo4j_uri() -> str:
+    """Neo4j URI, resolved at call time so ``load_env()`` is honoured."""
+    return (
+        os.environ.get("NEO4J_URI", NEO4J_URI_DEFAULT).strip()
+        or NEO4J_URI_DEFAULT
+    )
+
+
+def neo4j_user() -> str:
+    """Neo4j user, resolved at call time so ``load_env()`` is honoured."""
+    return (
+        os.environ.get("NEO4J_USER", NEO4J_USER_DEFAULT).strip()
+        or NEO4J_USER_DEFAULT
+    )
+
+
+def neo4j_password() -> str:
+    """Neo4j password, resolved at call time; empty selects the memory backend."""
+    return os.environ.get("NEO4J_PASSWORD", "").strip()
+
+
+def _safe_error(exc: Exception, limit: int = 300) -> str:
+    """Short exception text with the configured password redacted."""
+    text = str(exc)
+    secret = neo4j_password()
+    if secret:
+        text = text.replace(secret, "***")
+    return text[:limit]
+
+
+def _query_failure_code(exc: Exception) -> str:
+    return f"neo4j_query_failed:{type(exc).__name__}"
+
 
 _driver = None
+_driver_key: tuple[str, str, str] | None = None
 
 # AgriKG 病害标题/详情中的症状关键词，用于与查询做命中打分。
 SYMPTOM_KEYWORDS = [
@@ -216,28 +254,53 @@ def _neo4j_available() -> bool:
         with driver.session() as session:
             session.run("RETURN 1")
         return True
-    except Exception:
+    except Exception as exc:
+        logger.warning(
+            "neo4j probe failed: %s: %s",
+            type(exc).__name__,
+            _safe_error(exc),
+        )
         return False
 
 
 def _get_driver():
-    """Lazy Neo4j driver; returns None if the neo4j package is not installed."""
-    global _driver
-    if _driver is not None:
-        return _driver
-    password = os.environ.get("NEO4J_PASSWORD", NEO4J_PASSWORD).strip()
+    """Lazy Neo4j driver, rebuilt when the env-backed configuration changes."""
+    global _driver, _driver_key
+    password = neo4j_password()
     if not password:
         return None
+    key = (neo4j_uri(), neo4j_user(), password)
+    if _driver is not None and _driver_key == key:
+        return _driver
+    if _driver is not None:
+        try:
+            _driver.close()
+        except Exception:
+            pass
+        _driver = None
+        _driver_key = None
     try:
         from neo4j import GraphDatabase
 
-        _driver = GraphDatabase.driver(NEO4J_URI, auth=(NEO4J_USER, password))
+        _driver = GraphDatabase.driver(key[0], auth=(key[1], key[2]))
+        _driver_key = key
         return _driver
-    except Exception:
+    except Exception as exc:
+        logger.warning(
+            "neo4j driver init failed: %s: %s",
+            type(exc).__name__,
+            _safe_error(exc),
+        )
+        _driver = None
+        _driver_key = None
         return None
 
 
-def _query_neo4j(cypher: str, params: dict | None = None) -> list:
+def _query_neo4j(
+    cypher: str,
+    params: dict | None = None,
+    errors: list[str] | None = None,
+) -> list:
     driver = _get_driver()
     if driver is None:
         return []
@@ -245,7 +308,16 @@ def _query_neo4j(cypher: str, params: dict | None = None) -> list:
         with driver.session() as session:
             result = session.run(cypher, params or {})
             return [record.data() for record in result]
-    except Exception:
+    except Exception as exc:
+        code = _query_failure_code(exc)
+        logger.warning(
+            "neo4j query failed (%s): %s: %s",
+            code,
+            type(exc).__name__,
+            _safe_error(exc),
+        )
+        if errors is not None:
+            errors.append(code)
         return []
 
 
@@ -261,7 +333,12 @@ def _parse_base_info(keys_str: Any, vals_str: Any) -> list[dict[str, str]]:
     return pairs
 
 
-def _neo4j_disease_candidates(crop: str, query: str, top_k: int = 3) -> list[dict[str, Any]]:
+def _neo4j_disease_candidates(
+    crop: str,
+    query: str,
+    top_k: int = 3,
+    errors: list[str] | None = None,
+) -> list[dict[str, Any]]:
     """Search AgriKG :Disease nodes by crop + symptom keyword overlap."""
     crop_zh = _normalize_crop(crop)
     cypher = (
@@ -271,7 +348,7 @@ def _neo4j_disease_candidates(crop: str, query: str, top_k: int = 3) -> list[dic
         "d.baseInfoKeyList AS bkeys, d.baseInfoValueList AS bvals "
         "LIMIT 300"
     )
-    rows = _query_neo4j(cypher, {"crop": crop_zh})
+    rows = _query_neo4j(cypher, {"crop": crop_zh}, errors=errors)
     scored = []
     for row in rows:
         text = f"{row.get('detail') or ''} {row.get('bvals') or ''}"
@@ -297,23 +374,32 @@ def _neo4j_disease_candidates(crop: str, query: str, top_k: int = 3) -> list[dic
     return scored[:top_k]
 
 
-def _neo4j_disease_relations(disease_name: str, limit: int = 6) -> list[dict[str, str]]:
+def _neo4j_disease_relations(
+    disease_name: str,
+    limit: int = 6,
+    errors: list[str] | None = None,
+) -> list[dict[str, str]]:
     """Fetch a disease's outgoing :RELATION neighbors (real AgriKG triples)."""
     cypher = (
         "MATCH (d:Disease {title: $name}) "
         "OPTIONAL MATCH (d)-[r:RELATION]->(e) "
         "RETURN collect({type: r.type, target: e.title}) AS rels"
     )
-    rows = _query_neo4j(cypher, {"name": disease_name})
+    rows = _query_neo4j(cypher, {"name": disease_name}, errors=errors)
     if not rows:
         return []
     rels = rows[0].get("rels") or []
     return [r for r in rels if r.get("type") and r.get("target")][:limit]
 
 
-def _neo4j_kg(crop: str, query: str, top_k: int = 3) -> dict[str, Any]:
+def _neo4j_kg(
+    crop: str,
+    query: str,
+    top_k: int = 3,
+    errors: list[str] | None = None,
+) -> dict[str, Any]:
     """Build AgriKG-backed triples/rules/diseases. Raises nothing; caller merges."""
-    candidates = _neo4j_disease_candidates(crop, query, top_k)
+    candidates = _neo4j_disease_candidates(crop, query, top_k, errors=errors)
     crop_zh = _normalize_crop(crop)
     triples: list[dict[str, str]] = []
     triple_strings: list[str] = []
@@ -323,7 +409,7 @@ def _neo4j_kg(crop: str, query: str, top_k: int = 3) -> dict[str, Any]:
         name = cand["disease"]
         if crop_zh:
             triples.append({"subject": crop_zh, "relation": "易感(AgriKG)", "object": name})
-        for rel in _neo4j_disease_relations(name):
+        for rel in _neo4j_disease_relations(name, errors=errors):
             triples.append({"subject": name, "relation": rel["type"], "object": rel["target"]})
         for item in cand["base_info"][:4]:
             key, value = item["key"], item["value"]
@@ -424,12 +510,24 @@ def query_kg(crop: str = "", query: str = "", top_k: int = 3) -> dict[str, Any]:
         return memory
 
     # Neo4j is reachable: enrich the memory baseline with real AgriKG triples.
+    errors: list[str] = []
     try:
-        neo = _neo4j_kg(crop, query, top_k)
+        neo = _neo4j_kg(crop, query, top_k, errors=errors)
     except Exception as exc:
+        logger.warning(
+            "neo4j enrichment failed: %s: %s",
+            type(exc).__name__,
+            _safe_error(exc),
+        )
         memory["backend"] = "fallback"
         memory["neo4j_connected"] = True
-        memory["error"] = str(exc)
+        memory["error"] = _query_failure_code(exc)
+        return memory
+
+    if errors:
+        memory["backend"] = "fallback"
+        memory["neo4j_connected"] = True
+        memory["error"] = errors[0]
         return memory
 
     if not neo.get("diseases"):
@@ -449,9 +547,11 @@ def query_kg(crop: str = "", query: str = "", top_k: int = 3) -> dict[str, Any]:
 # ACIS 2.0: 知识图谱进化机制（草稿三元组）
 # ============================================================
 
-_DRAFTS_PATH = resolve_path(
-    os.environ.get("AGRI_AI_KG_DRAFTS_PATH", "data/kg_drafts.json")
-)
+def _drafts_path():
+    """Draft-triple file, resolved at call time so ``load_env()`` is honoured."""
+    return resolve_path(
+        os.environ.get("AGRI_AI_KG_DRAFTS_PATH", "data/kg_drafts.json")
+    )
 
 
 def propose_triple(subject: str, relation: str, object: str, confidence: float, evidence: str = "") -> dict[str, Any] | None:
@@ -463,7 +563,8 @@ def propose_triple(subject: str, relation: str, object: str, confidence: float, 
     if os.environ.get("AGRI_AI_KG_DRAFTS_PROPOSE", "1") in {"0", "false", "False"}:
         return None
     try:
-        _DRAFTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        path = _drafts_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
         for t in load_draft_triples():
             if t.get("subject") == subject and t.get("relation") == relation and t.get("object") == object:
                 return None  # 已存在，幂等跳过
@@ -475,7 +576,7 @@ def propose_triple(subject: str, relation: str, object: str, confidence: float, 
             "evidence": evidence,
             "created_at": datetime.now().isoformat(timespec="seconds"),
         }
-        with open(_DRAFTS_PATH, "a", encoding="utf-8") as fh:
+        with open(path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, ensure_ascii=False) + "\n")
         return record
     except Exception:
@@ -484,11 +585,12 @@ def propose_triple(subject: str, relation: str, object: str, confidence: float, 
 
 def load_draft_triples() -> list[dict[str, Any]]:
     """读取未审核的草稿三元组列表。"""
-    if not _DRAFTS_PATH.exists():
+    path = _drafts_path()
+    if not path.exists():
         return []
     try:
         drafts: list[dict[str, Any]] = []
-        for line in _DRAFTS_PATH.read_text(encoding="utf-8").splitlines():
+        for line in path.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if line:
                 drafts.append(json.loads(line))
@@ -504,7 +606,7 @@ def kg_status() -> dict[str, Any]:
     return {
         "backend_requested": backend,
         "neo4j_connected": connected,
-        "neo4j_uri": NEO4J_URI,
+        "neo4j_uri": neo4j_uri(),
         "effective_backend": "neo4j" if (backend in {"auto", "neo4j"} and connected) else "memory",
         "mode": "neo4j" if connected else "memory",
         "note": "" if connected else "Neo4j 未连接，将使用 DISEASE_DB 记忆后端（离线可用）。",

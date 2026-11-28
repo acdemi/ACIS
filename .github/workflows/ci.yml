@@ -10,6 +10,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -32,6 +35,8 @@ jobs:
           python-version: "3.11"
           cache: pip
       - name: Install test dependencies
+        # requirements-lock.txt is Windows/Python 3.13 specific; CI resolves
+        # from requirements-dev.txt on Linux/Python 3.11 instead.
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt

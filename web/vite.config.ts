@@ -13,6 +13,7 @@ export default defineConfig(({ mode }) => {
       fs: { allow: [".."] },
       proxy: {
         "/health": apiTarget,
+        "/session": apiTarget,
         "/diagnose": apiTarget,
         "/images": apiTarget,
         "/decisions": apiTarget,

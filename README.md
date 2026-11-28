@@ -80,7 +80,7 @@ flowchart TD
 | 持久化 | SQLite（标准库 `sqlite3`，`acis/knowledge/storage/db.py`） |
 | 终端 UI | Rich（`acis/ui/tui/`） |
 | Web UI | Vue 3 + Vite + TypeScript；Vitest + vue-tsc |
-| 测试 | pytest（47 个测试文件；见第 8 节实际结果） |
+| 测试 | pytest（53 个测试文件；见第 8 节实际结果） |
 | 可选 Python 依赖 | transformers/torch（视觉可选路径）、scikit-learn（异常检测基线）；不参与 Vue 构建 |
 
 ## 5. 核心工程实现
@@ -286,8 +286,8 @@ KG参照疾病：番茄叶霉病、番茄早疫病；未触发KG硬约束否决�
 
 | 项目 | 结果 | 说明 |
 |---|---|---|
-| 测试套件 | 47 个测试文件 / **602 passed + 2 module-level skip** | `pytest -q` 实测；数字与门禁命令的唯一事实源见 `docs/context/TEST_BASELINE.md` |
-| 全量 pytest（Windows + Python 3.13.3） | **602 passed / 2 skipped / 0 failed**，exit 0 | 两个 skip 因仓库外 Phase 4 harness 缺失；容器内（`agri-acis-api:1.0.0` 瘦运行时）同样 602 passed / 0 failed |
+| 测试套件 | 53 个测试文件 / **630 passed + 2 module-level skip** | `pytest -q` 实测；数字与门禁命令的唯一事实源见 `docs/context/TEST_BASELINE.md` |
+| 全量 pytest（Windows + Python 3.13.3） | **630 passed / 2 skipped / 0 failed**，exit 0 | 两个 skip 因仓库外 Phase 4 harness 缺失；容器内（`agri-acis-api:1.0.0` 瘦运行时）同样 630 passed / 0 failed（v1.0.1 第二波实测） |
 | 交付诊断测试 | **42 passed** | `tests/test_delivery_cases_v1.py` + `tests/test_delivery_contract.py`；包含实际诊断输出、Trace、会话 Cookie 与鉴权断言 |
 | Vue 前端 | **12 passed**；Node.js 22 LTS（≥22.12）下 `npm run build` 通过 | Vitest 5.1.1；build 同时运行 Vue 与 Playwright E2E TypeScript 检查及 Vite production build |
 | Vue 浏览器 E2E | **11 passed / 0 failed / 0 skipped** | Chromium + FastAPI + Vue production build；页面自动建立本地会话，无需手填 API Key |
@@ -321,7 +321,7 @@ KG参照疾病：番茄叶霉病、番茄早疫病；未触发KG硬约束否决�
 - Phase 6/Phase 4.2 实验为单 seed 或少量有效样本，不能外推为泛化能力；
 - MCP 表面已收敛为单一知识域入口 `agri-knowledge-graph`（另有独立感知域 `vision-perception`），但工具**返回值**仍无 JSON Schema 级契约；`ToolExecutor` 已可选启用，尚未接入 HTTP `tools:execute` 路由；Vue 浏览器 E2E 使用 rules Judge 与 memory RAG/KG，真实外部知识语料与 LLM 推理未验证；Compose 仅以非密钥占位环境变量通过静态解析；
 - 农业诊断准确率、Macro-F1、Top-3、人工因子覆盖、弃权质量、置信度校准、Recall@K、泛化 fallback rate 和本次 Token Cost 均未测量；固定夹具命中率不可替代这些指标；
-- 全量测试：47 个测试文件、**602 passed / 2 skipped / 0 failed**（数字见 `docs/context/TEST_BASELINE.md`）；两个 skip 因 Phase 4 评测 harness 不在本仓库中，由 `importorskip` 显式标记；
+- 全量测试：53 个测试文件、**630 passed / 2 skipped / 0 failed**（数字见 `docs/context/TEST_BASELINE.md`）；两个 skip 因 Phase 4 评测 harness 不在本仓库中，由 `importorskip` 显式标记；
 - 没有真实田间数据、用户规模或生产运维经验。
 
 ## 10. 文档导航
