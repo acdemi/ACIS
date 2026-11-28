@@ -285,8 +285,8 @@ KG参照疾病：番茄叶霉病、番茄早疫病；未触发KG硬约束否决�
 
 | 项目 | 结果 | 说明 |
 |---|---|---|
-| 测试套件 | 36 个测试文件 / **433 passed + 2 module-level skip** | `pytest -q` 实测（含 `tests/test_cli_doctor.py`）；含 2 个显式 skip |
-| 全量 pytest（Windows + Python 3.13.3） | **433 passed / 2 skipped / 1 warning**，100.90s，exit 0 | 两个 skip 因仓库外 Phase 4 harness 缺失；剩余 warning 为 Starlette TestClient 弃用提示（Qdrant 探测告警已消除） |
+| 测试套件 | 44 个测试文件 / **519 passed + 2 module-level skip** | `pytest -q` 实测；数字与门禁命令的唯一事实源见 `docs/context/TEST_BASELINE.md` |
+| 全量 pytest（Windows + Python 3.13.3） | **519 passed / 2 skipped / 0 failed**，exit 0 | 两个 skip 因仓库外 Phase 4 harness 缺失；容器内（瘦运行时）同样 519 passed / 0 failed |
 | 交付诊断测试 | **42 passed** | `tests/test_delivery_cases_v1.py` + `tests/test_delivery_contract.py`；包含实际诊断输出、Trace、会话 Cookie 与鉴权断言 |
 | Vue 前端 | **12 passed**；Node.js 22 LTS（≥22.12）下 `npm run build` 通过 | Vitest 5.1.1；build 同时运行 Vue 与 Playwright E2E TypeScript 检查及 Vite production build |
 | Vue 浏览器 E2E | **11 passed / 0 failed / 0 skipped** | Chromium + FastAPI + Vue production build；页面自动建立本地会话，无需手填 API Key |
@@ -320,7 +320,7 @@ KG参照疾病：番茄叶霉病、番茄早疫病；未触发KG硬约束否决�
 - Phase 6/Phase 4.2 实验为单 seed 或少量有效样本，不能外推为泛化能力；
 - 工具执行与 MCP 服务未纳入本轮验证；本轮 Vue 浏览器 E2E 使用 rules Judge 与 memory RAG/KG，真实外部知识语料和 LLM 推理未验证；Compose 仅以非密钥占位环境变量通过静态解析，Docker daemon 不可用，镜像构建/运行未验证；2026-10-24 的容器验收不代表当前 Vue 镜像；
 - 农业诊断准确率、Macro-F1、Top-3、人工因子覆盖、弃权质量、置信度校准、Recall@K、泛化 fallback rate 和本次 Token Cost 均未测量；固定夹具命中率不可替代这些指标；
-- 全量测试本次结果为 `pytest -q` → **404 passed, 2 skipped, 30 warnings**（202.15s）；两个 skip 因 Phase 4 评测 harness 不在本仓库中，由 `importorskip` 显式标记；
+- 全量测试：44 个测试文件、**519 passed / 2 skipped / 0 failed**（数字见 `docs/context/TEST_BASELINE.md`）；两个 skip 因 Phase 4 评测 harness 不在本仓库中，由 `importorskip` 显式标记；
 - 没有真实田间数据、用户规模或生产运维经验。
 
 ## 10. 文档导航

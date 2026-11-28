@@ -35,6 +35,19 @@ enriched 用例必须携带 `metadata`，由 `metadata.validate_enriched_case` /
 52/52 `capabilities ↔ observable_evidence` 1:1 一致**（0 不一致）。需要重新生成文档时，
 以 `python -m acis.evaluation.benchmarks.capability_matrix` 为准（生成文件不得手写）。
 
+### 3.1 未标注用例清单（12 个，2026-11-27 复算）
+
+`load_all_datasets()` 复算：64 个 case 中 12 个**完全没有** `capabilities` / `observable_evidence` / `design_intent`：
+
+| 数据集 | case_id |
+|---|---|
+| `easy`（7） | `tomato_leaf_mold`、`tomato_early_blight`、`cucumber_downy_mildew`、`sugar_beet_leaf_spot`、`sugar_beet_root_rot`、`cotton_verticillium_wilt`、`cotton_fusarium_wilt` |
+| `medium`（5） | `tomato_early_blight_high_humidity`、`cucumber_downy_mildew_alert`、`sugar_beet_root_rot_wet`、`cotton_verticillium_wilt_weather`、`cotton_fusarium_wilt_alert` |
+
+闭合这 12 个需要修改冻结基线 JSON（`acis/evaluation/benchmarks/datasets/*.json`，见 `AGENTS.md` 红线 4），
+属研究口径变更：**必须先提出评审并确认，不得直接改 JSON**。在此之前，能力矩阵与放射图的覆盖度按
+52/64 报告，任何「全数据集能力覆盖」的说法都不成立。
+
 ## 4. 运行时能力评分
 
 `compute_capability_scores(trace, case) -> dict[str, float]` 从 `Trace` 提取行为证据，逐能力打 0/1：

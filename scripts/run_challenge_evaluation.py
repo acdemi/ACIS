@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from acis.config import load_env
 from acis.evaluation.evals.config import EvalConfig
 from acis.utils.judge_runtime import resolve_judge_config
 
@@ -326,6 +327,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    load_env()
     args = build_parser().parse_args(argv)
     cases = load_challenge_set()
     if not cases:

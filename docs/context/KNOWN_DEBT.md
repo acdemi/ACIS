@@ -1,7 +1,8 @@
 # Known Technical Debt
 
 > 仅登记当前项目仍存在、且会影响复现/结论可信度的问题；历史 Sprint 细节已移出公开树。
-> 更新：2026-11-27（更正"测试与环境"条目；补充评测/消融缺口与 NO_PROXY 环境陷阱）。
+> 更新：2026-11-28（补 L2 三 seed × 三配置真实 LLM Judge 读数与 C1 的负面结论；入口 `load_env()` 缺口已修）。
+> 上一版：2026-11-27（Docker 实测与冷启动守卫、无 git 归档降级、`tool_router` 过度派发收敛；更正"测试与环境"条目并补充评测/消融缺口与 NO_PROXY 环境陷阱）。
 
 ## 测试与环境
 
@@ -9,15 +10,16 @@
   `WinError 5`）与 `npm --prefix web run test`（esbuild `spawn EPERM`）必然失败，属权限限制而非
   业务断言失败，需用 `danger-full-access` 执行；`python -m ruff check` 与
   `npm --prefix web run typecheck` 在受限模式下即可通过。2026-11-27 非受限实测：
-  **433 passed / 2 skipped / exit 0**（`tests/` 共 36 个测试文件；2 个 skip 为
+  **519 passed / 2 skipped / exit 0**（`tests/` 共 44 个测试文件；2 个 skip 为
   `test_phase4_harness_runtime.py`、`test_phase4_reliability.py` 的模块级 skip）。
+  测试数字与门禁命令的唯一事实源是 `docs/context/TEST_BASELINE.md`（含容器配方与依赖口径）。
   原记录"ACL shim 下 340 passed / 3 failed，`tests/test_experiments.py` 调 git"已证伪：
   该文件无 `subprocess`/`git` 调用，当时的失败同样源于 `tmp_path`。
 - **本机 `tmp_path` 集体报错（2026-11-27 观测，环境问题）**：当前工作区下 `python -m pytest`
   全量为 **338 passed / 2 skipped / 99 errors**，99 个 error 全部是
   `OSError: could not create numbered dir ... after 10 tries`（`tmp_path` 创建失败），断言失败数为 0；
   `danger-full-access` 下同样复现，根因未进一步定位。同处观察到继承的 `Everyone:(CI)(DENY)(DC)` ACE，
-  其下新建子目录无法删除。该数字低于上文 433 passed，引用时按“环境受限”标注。
+  其下新建子目录无法删除。该数字低于上文 519 passed，引用时按“环境受限”标注（当前会话实测该问题已不复现）。
 - **`NO_PROXY` 含 `[::1]` 会让 Qdrant 客户端构造失败**：本机代理工具同时注入大小写两份
   `NO_PROXY`/`no_proxy` 且含带方括号的 `[::1]`；`httpx 0.28.1` 会把它展开成 `all://*[::1]`，
   在 `QdrantClient(...)` 构造期抛 `httpx.InvalidURL: Invalid port: ':1]'`，RAG 恒定降级到 memory。
@@ -25,19 +27,53 @@
   `[::1]`（保留裸 `::1`）；仅改 `QDRANT_URL` 无效，只改大写那份可能被小写副本覆盖。
 - **依赖锁的平台局限**：`requirements-lock.txt` 由 Windows + Python 3.13.3 的 `pip freeze` 生成，
   含平台相关包；其他平台应使用 `requirements.txt` 重新解析。
-- **Docker 未验证**：`Dockerfile` / `docker-compose.yml` 存在，但本环境没有 Docker，未构建验证；
-  镜像的依赖裁剪、启动参数、Neo4j 导入行为均未实测。
+- **[已解决 2026-11-27] Docker 未验证 + 冷启动静默降级**：`Dockerfile` / `docker-compose.yml` 已在
+  `acis-verify2`（Qdrant v1.18.2 + Neo4j 2026.05.0 + `agri-acis-api:1.0.0`）实测跑通。镜像的 `/app` 内
+  既无 `tests/`、`results/`（`.dockerignore` 排除），也无 `git` / `pytest` / `matplotlib`，因此容器内验证必须走
+  一次性容器 + bind mount：`docker run --rm --network acis-verify2_default -v "<repo>:/app" -w /app --env-file <env>
+  --entrypoint sh agri-acis-api:1.0.0 -lc 'pip install -q --user pytest && export PATH=$HOME/.local/bin:$PATH && python -m pytest -q'`
+  （Windows 侧需先 `MSYS2_ARG_CONV_EXCL='*' MSYS_NO_PATHCONV=1`，否则 `-w /app` 被 MSYS 改写成宿主路径）。
+  冷启动"空库静默降级"由新增的 `python -m scripts.init_datastores` 兜住：`--check` 只读探测 Qdrant collection 点数与
+  Neo4j 节点数，`--dry-run` 打印命令计划，默认/`--run` 先探活再串联 `acis.knowledge.rag.retriever --index` 与
+  `scripts.import_agrikg --disease-only --yes` 并复检；退出码 0 正常 / 1 前置或链步失败 / 2 存储不可达 / 3 连得上但空库，
+  空库与不可达都显式告警，不再静默回答内置回退数据。实测 `--check`：qdrant count=11、neo4j count=102252、exit 0；
+  `--check --qdrant-collection does-not-exist` exit 3。
+- **[已解决 2026-11-27] 无 `git` 环境下实验归档断言失败**：`tests/test_experiments.py::test_manager_run_archives_full_bundle`
+  曾隐含假定宿主机有 `git`；精简镜像里 `capture_git_info` 返回空串，导致归档校验失败。现由
+  `acis/evaluation/experiments/manager.py::mark_git_availability` 在消费侧显式标注：有 `git` 时字段原样
+  （`available=True`，严格断言一字未改），无 `git` 时写 `short/full/branch="unknown"` 与 `error="git unavailable"`，
+  `REPORT.md` 的 Git 行带上该标记；新增无 `git` 单测（monkeypatch `subprocess.run` 抛 `FileNotFoundError`）。
+  同时把 `acis/evaluation/experiments/figures.py` 的 matplotlib 改为函数内延迟导入，缺该可选依赖时包仍可导入。
+  容器内实测：`pytest` 全量 **519 passed / 2 skipped / 0 failed**。
 
 ## 评测与指标
 
 - **[已解决 2026-11-27] 评测入口不加载 `.env`**：已在 `acis/evaluation/evals/` 的 4 个 CLI 入口（`smoke_eval.py`、`fixture_eval.py`、`runner.py`、`ablation.py`）的 `main()` 中补充 `load_env()`（import 时不触发，保持 `setdefault` 语义）；历史在未加载 `.env` 前产出的结果仍只能声明为"规则链路"结果。
+- **[已解决 2026-11-27] 评测 CLI 缺 `--llm-judge` 透传**：`acis/evaluation/evals/runner.py` 与
+  `scripts/run_delivery_eval.py` 此前无法从命令行开启 LLM Judge（后者硬编码 `use_llm_judge=False`）。
+  两处现均提供 `--llm-judge`（不传即 `rules`），`summary.md` 记录 `| llm_judge | on/off |`，
+  实际生效的 `judge_mode` 仍写进 `metrics.csv` 与汇总。回归用例：`tests/test_eval_llm_judge_passthrough.py`。
 - **[已解决 2026-11-27] 消融产物不可自证运行模式**：`metrics.csv` 与 `REPORT.md` 已记录真实的 `judge_mode`（含 `rules(fallback)`）与 `use_langgraph`（含 `rules_fallback` 降级识别），`ablation.py` 已支持 `--save-traces`（默认关闭）。
-- **`no_tool_router` 在能力口径上不可验证**：`capability_metrics.py` 的 7 个评分器没有
-  tool_router 对应项，该消融只体现为 `tool_usage` 1→0，不会让任何能力分数归零。
+- **[部分解决 2026-11-27] `no_tool_router` 在能力口径上不可验证**：`capability_metrics.py` 的 7 个评分器仍没有
+  tool_router 对应项，该消融在能力分数上依旧只体现为 `tool_usage` 1→0；现已在评测指标层补上路由指标
+  （`tool_router_recall` / `tool_router_precision` / `tool_router_exact`：期望集合取数据集 `expected_tools`，
+  实际集合取 Trace `tool_router.requests[].tool_name`，缺任一侧记 `None` 并跳过分母），
+  消融的路由退化可由 `metrics.csv` / `summary.md` 直接观察，但尚未进入 `Capability` 评分口径。
+- **[已收敛 2026-11-27] `tool_router` 过度派发（precision 0.44 / exact 0.00）**：18 例 enriched 真值用例上的多余派发有两个恒真信号源 +
+  `human_review` 的无条件并列派发——`Planner._derive_tools` 原以 `"支持灌溉" in 气象Agent.claim`（18/18 恒真）派发
+  `irrigation_control`、以 `debate.missing_evidence`（18/18 恒真）派发 `image_capture`、以 `need_human_review`（9/18）派发
+  `human_review`，而传感器异常只认 claim 中的"异常"二字（6 例读数越界全部漏派 `sensor_verify`）。现改为通用阈值收敛：
+  读数越界（`8 < T <= 35`、`40 <= RH <= 70` 之外）或传感器 claim 含"异常"才派 `sensor_verify`；读数越界时缺失证据先复测传感器、
+  不再追加 `image_capture`；`irrigation_control` 改由裁决文本的水分管理关键词或 `RH > 70`（过湿需排水/停灌）触发；
+  `human_review` 降为"无其他具体工具时"的兜底（复核信号仍由 `priority=high` 与 steps 首项承载）。
+  同口径容器 E2E（seed 7、rules、enriched 18 例）：`precision 0.4398→1.0`、`exact 0.0→1.0`、`recall 0.8519→1.0`、
+  `label_accuracy 0.8889→0.8889`（未下降）。未触及 `Capability` 7 项评分口径；阈值取自公开农业温湿适宜带，
+  但标定样本仅 18 例，跨数据集/真实传感器泛化仍待验证。回归用例：`tests/test_planner.py`（新增 8 个边界用例）。
 - **[已解决 2026-11-27] 单例决策漂移**：`ce_tomato_mold_dry`（GT=`叶霉病`，`humidity_offset=-30.0`）在规则路径下因 KG 硬约束触发 `vetoed=True`（`humidity>85.0` vs 当前 `33.3`），此前 `JudgeAgent._run_rule_judge` 跳过 `pathology.claim` 并跌落到 `cultivation.claim`（`"已生成栽培管理建议"`），使 `decision_correctness=0`。方案 A（最小修复，未改数据集、未对单例特判）：在 `_run_rule_judge` 的决策分支中新增一条 `context.intent == "diagnose"` 且 `pathology` 有明确首选（非"病理证据不足"）且 `vetoed` 为真时的分支，输出 `待复核诊断：<pathology.claim>（与环境硬约束冲突，需人工复核）`；`vetoed` 的置信度降权（`min(confidence, 0.6)`）、`need_human_review`、非 `diagnose` 意图与"病理证据不足"的原有兜底均保持不变。回归用例：`tests/test_judge_veto.py`。
 - **历史 accuracy 口径混用**：Phase 4.1/4.2-R/R3 部分报告中的 `accuracy` 是 factor coverage；
-  `scripts/generate_stability_report.py` 仍用历史字段名，易被误读为诊断准确率。对应报告已归档/加注，
-  但脚本字段名尚未重命名。
+  `scripts/generate_stability_report.py` 的旧字段名易被误读为诊断准确率。对应报告已归档/加注；
+  脚本现同时输出显式 `factor_coverage` / `factor_coverage_level` / `factor_ece`（legacy 名保留以便对照
+  历史报告），新增 `--metrics-json` 落机器可读 sidecar，但 legacy 字段名本身未重命名。
 - **C1 ECE 分箱边界**：`acis/evaluation/openmetaphysics/evaluation/challenge_scorer.py` 的
   `int(conf/bin_size)` 会把 conf=0.3 放进 [0.2,0.3)；报告值 0.339 与 committed scorer 0.3758
   的差异由此产生。修复会影响历史数字，需单独评估。
@@ -45,12 +81,22 @@
   仅本地 trace 可复算，公开仓库无法只凭 raw 复现。
 - **Phase 6 覆盖不足**：C1 只有两个 seed，seed42 仅 13/24 可评；agreement=0.0 分层 n=3；
   C0/C2 对照未在同等条件下完成，不能据此得出架构结论。
+  *2026-11-28 部分收敛*：Challenge Set v1（6 例 × 3 臂 × 3 seed、真实 deepseek Judge、0 回退）已跑齐，
+  factor_coverage C1 0.8056±0.0708 > C2 0.7778±0.0856 > C0 0.7083±0.0589（`EVIDENCE_LEDGER.md` E033）；
+  但每臂只有 18 例、逐 seed 排名翻转，仍不构成架构结论。
 - **架构收益未证明**：C1 未优于 C0；R3 排名跨 seed 翻转；任何“完整架构更好”的表述都缺证据。
+  *2026-11-28 追加反面读数*：同一批三 seed 运行里 C1 的 label_accuracy 与 C0 完全持平（0.7778±0.0786），
+  abstention 也持平（5.5567%），factor_ece 反而更高（0.4878 vs 0.4597，校准更差）；
+  C1 只赢在 factor 覆盖率这一项（E034）。
 
 ## 可靠性 / 诊断
 
 - **LLM Judge 端点与重试策略**：历史 Phase 4.2-R 出现 191/216 次连接失败回退；端点/模型/重试
   配置需要统一并重新验证，否则真实 Judge 结果不可用。
+  *2026-11-27 部分收敛*：响应格式错误（`JudgeResponseFormatError`）现在会带显式 JSON 修复提示重试
+  1 次（`JUDGE_FORMAT_RETRY_LIMIT=1`），仍失败才回退规则；`judge_runtime.format_retries` 记录重试次数，
+  网络/鉴权/限流类错误仍不重试（由 SDK `max_retries` 负责）。测试见 `tests/test_judge_format_retry.py`。
+  端点本身不可用的 191/216 回退率**未变**，真实 Judge 复测仍待 M3 多 seed 实测。
 - **Harness vs 真实 Agent 一致性**：历史预检出现过标签/置信度偏移（C2 ABSTAIN vs 叶霉病等）；
   评测器与真实链路口径尚未完全对齐。
 - **静默失败路径**：持久化失败、LangGraph 回退、自一致性采样失败已加日志，但仍可能有未覆盖异常；
@@ -64,3 +110,28 @@
   属既有问题，未在 MVP 中扩大修复范围。
 - `acis/reasoning/planner/planner.py` mypy overload 警告仍为已知低优先级问题（包化重构已移除 import 时 `load_env()` 的 E402 告警）。
 - 能力标注（52/64）与 capability scoring 的严格性仍是研究口径问题；若继续做评测需先冻结定义。
+  12 个未标注 case 的精确清单见 `docs/context/CAPABILITY_ANNOTATION.md` §3.1；闭合它们必须改冻结基线
+  JSON，需先走研究评审（本轮只记录清单，未改数据）。指标定义与分母口径已冻结在
+  `docs/context/METRICS_CONTRACT.md`。
+
+## 工程化 / 依赖（2026-11-27 核验）
+
+- **依赖裸奔（旧 A11/C5）已收口**：新增 `requirements-dev.txt`（测试/lint 门禁所需，CI 与本地同一条命令）
+  与 `.github/workflows/ci.yml`（`lint` / `tests` / `web` 三个 job）；测试数字唯一事实源为
+  `docs/context/TEST_BASELINE.md`。
+- **[非缺陷] pillow 声明被误判为冗余（旧 C4）**：`import PIL` 字面量为 0，但 `from PIL import Image` 有真实
+  引用 7 处（`acis/api/app.py:21`、`acis/cli.py:37` doctor 检查、`scripts/generate_stability_report.py:336`
+  与 `:868`、`tests/test_delivery_cases_v1.py:315` 与 `:334`、`tests/test_web_frontend.py:5`），
+  `requirements.txt` 与 `requirements.docker.txt` 的声明应保留。
+- **chronos 未声明（旧 C5）**：`acis/reasoning/rule_engine/sensor_anomaly.py` 在函数内惰性 `import chronos`，
+  缺依赖时回退线性回归（`engine="linear_regression_fallback"`）。现已在 `requirements.txt` 显式标注为
+  **可选、默认不安装**，需要真实 L3 预测时手工 `pip install chronos-forecasting torch`。
+- **`data/README.md`（旧 A15）**：`data/` 被 `.gitignore` 整体忽略，写入其中的 README 对任何人不可见；
+  布局说明改落在 `docs/context/DATA_LAYOUT.md`（含各路径生产者、空库检查入口、禁止入库提醒）。
+- **[部分解决 2026-11-27] 双 MCP server 并存（旧 B4/B5）**：`acis/knowledge/kg/mcp_server.py`
+  （`agri-knowledge-graph`，9 工具）与 `acis/knowledge/rag/knowledge_base.py`（`agri-knowledge`，5 工具）
+  仍并存，且都有同名工具 `search_disease` 与同名资源 `knowledge://diseases`。本轮只锁契约、不动实现：
+  新增 `docs/context/MCP_CONTRACT.md` 声明 KG 版为**唯一对外入口**（RAG 版降为进程内/实验性），
+  并新增 `tests/test_mcp_server_contract.py`（8 例：两个 server 名称、工具集合精确相等、共享资源存在、
+  `search_disease` 参数签名一致、KG 回退 `_fallback_search_disease` 可用、契约文档与代码不漂移）。
+  遗留：合并成单一 server 属跨模块重构，推迟到 M4；工具返回值仍无 JSON Schema 级契约。

@@ -91,6 +91,9 @@ python scripts\import_agrikg.py --repo-dir .\data\Agriculture_KnowledgeGraph-mas
 :RELATION: ...
 ```
 
+> 想把「Qdrant 向量索引 + Neo4j 图谱导入」一步做完，并且**先确认存储不是空的**：
+> 见文末「七、一键初始化与空库检查」。
+
 ## 三、启动测试
 
 ```powershell
@@ -125,6 +128,7 @@ Neo4j 不可用时，MCP 自动降级到内置的 `FALLBACK_DISEASES` 硬编码�
 |------|------|
 | `kg/mcp_server.py` | 基于 Neo4j 的知识图谱 MCP Server（查询真实 AgriKG schema，Neo4j 不可用时自动降级） |
 | `scripts/import_agrikg.py` | 将 AgriKG 真实数据（hudong_pedia JSON + CSV）导入 Neo4j |
+| `scripts/init_datastores.py` | 一键初始化入口：先探活 Qdrant/Neo4j，再串 `retriever --index` 与 `import_agrikg --disease-only` |
 | `scripts/AGRiKG_SETUP.md` | 本文档 |
 | `data/Agriculture_KnowledgeGraph-master/` | AgriKG 仓库数据（git clone / 解压得到） |
 
@@ -138,3 +142,72 @@ Neo4j 不可用时，MCP 自动降级到内置的 `FALLBACK_DISEASES` 硬编码�
 计划（未实现）：
 
 - 完全依赖 Neo4j、弃用 `DISEASE_DB` 兜底，让 `adapter.query_kg()` 只查询真实图谱。
+
+## 七、一键初始化与空库检查
+
+`scripts/init_datastores.py` 把两件初始化工作串起来：Qdrant 向量索引（`retriever --index`）
+与 Neo4j 图谱导入（`import_agrikg --disease-only --yes`）。它在**动手之前**先探活两个存储，
+所以不会出现「命令跑完、库里还是空的」这种静默降级。
+
+```powershell
+# 只体检，不改任何数据（只读）：集合是否存在、点到多少、节点有多少
+python -m scripts.init_datastores --check
+
+# 探活 + 打印将要执行的命令，不执行
+python -m scripts.init_datastores --dry-run
+
+# 真正执行：探活 -> retriever --index -> import_agrikg --disease-only --yes -> 复检
+python -m scripts.init_datastores
+```
+
+退出码：
+
+| 码 | 含义 |
+|----|------|
+| 0 | 两个存储都有数据 |
+| 1 | 链路某一步失败，或 AgriKG 仓库目录不存在 |
+| 2 | 存储不可达（Qdrant 连不上 / 未设置 `NEO4J_PASSWORD` / Neo4j 连不上）——拒绝执行 |
+| 3 | 存储连得上但为空（集合不存在、0 点、0 节点） |
+
+它只读既有的环境变量，不引入新的：`QDRANT_URL`、`QDRANT_COLLECTION`（默认
+`agri_knowledge_v1`）、`NEO4J_URI`、`NEO4J_USER`、`NEO4J_PASSWORD`；同名命令行参数可覆盖
+（`--qdrant-url` / `--qdrant-collection` / `--neo4j-uri` / `--neo4j-user`），`--repo-dir` 指向
+AgriKG 仓库（默认 `data/Agriculture_KnowledgeGraph-master`）。密码只从 `NEO4J_PASSWORD` 读取，
+不接受命令行参数，也不会被打进日志。
+
+> 图谱已经导入过（例如 96k 节点）时不要跑默认模式：嵌入与导入都是重活，重复做没有收益。
+> 这种情况用 `--check` 确认状态即可。
+
+
+## 八、在容器里跑评测（一条命令 + 空库守卫）
+
+镜像按 `.dockerignore` 不含 `tests/`、`results/`，也没有 `pytest`，所以容器内评测必须把仓库 bind mount 进 `/app`。
+`scripts/run_container_eval.py` 把这套 `docker run` 配方固化成一条命令，并在**执行评测之前**先跑一次空库探针：
+
+```powershell
+python -m scripts.run_container_eval -- `
+  python -m acis.evaluation.evals.runner `
+  --dataset acis/evaluation/benchmarks/datasets/enriched.json `
+  --seed 7 --save-traces --output-dir results/docker-verify/launcher
+```
+
+它做三件事：
+
+1. `docker inspect` 目标容器，取其 **镜像 / compose 网络 / 环境变量**（默认 `acis-verify2-api-1`，`--template-container` 可换）；容器本身只被读取，不执行任何东西。
+2. 在同镜像的一次性容器里跑 `python -m scripts.init_datastores --check`；退出码非 0 就**不启动评测**，并提示下一步（空库 → `python -m scripts.init_datastores --run`）。`--no-guard` 可跳过（不推荐）。
+3. 以同样的挂载与环境变量执行你给的命令，产物写回宿主 `results/`。
+
+环境变量处理：只透传 `NEO4J_*` / `QDRANT_*` / `AGRI_AI_*` / `ACIS_*`；`AGRI_AI_JUDGE_PROVIDER` 强制 `rules`、`AGRI_AI_JUDGE_API_KEY` 置空、`NO_PROXY`/`no_proxy` 置空（避免 `[::1]` 导致 RAG 静默降级），并补 `PYTHONPATH=/app`。
+带 `_API_KEY`/`_TOKEN`/`_SECRET` 后缀的变量不会透传；环境变量写进临时 env 文件（`--env-file`），不回显值、用完即删。
+
+其它参数：
+
+| 参数 | 用途 |
+|------|------|
+| `--dry-run` | 只打印将要执行的 `docker run`，不执行（配合 `--env-file-out` 可把 env 文件留住手工复跑） |
+| `--inspect-json PATH` | 用已保存的 `docker inspect` 输出代替实时查询（无 Docker 环境/离线复查） |
+| `--set KEY=VALUE` | 额外覆盖单个环境变量（可重复） |
+| `--repo PATH` | 换 bind mount 的宿主仓库根（默认项目根） |
+
+2026-11-27 实测（`--inspect-json` 抓取真实容器 + 生成的 `docker run` 直接执行）：空库守卫 `exit 0`（`qdrant count=11`、`neo4j count=102252`），
+18 例评测 `label_accuracy=0.888889`、`tool_router_recall/precision/exact=1.0`，产物 `results/docker-verify/launcher/{metrics.csv,summary.md,traces/}`。

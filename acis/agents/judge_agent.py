@@ -48,6 +48,16 @@ class JudgeResponseFormatError(ValueError):
     """Provider response does not satisfy the Judge decision contract."""
 
 
+#: A malformed-but-otherwise-successful response costs one extra call, not a
+#: full rules fallback: the provider answered, so a single repair attempt with
+#: an explicit JSON reminder recovers most format failures.
+JUDGE_FORMAT_RETRY_LIMIT = 1
+FORMAT_REPAIR_HINT = (
+    "上一次响应无法解析为合法 JSON 对象（{detail}）。请只输出一个 JSON 对象，"
+    "包含非空字符串字段 final_diagnosis 与 0-1 之间的数字字段 final_confidence。"
+)
+
+
 def classify_judge_failure(exc: Exception) -> str:
     """Backward-compatible alias for the shared failure classifier."""
     return classify_failure(exc)
@@ -61,6 +71,7 @@ def judge_runtime_metadata(
     detail: str = "",
     retry_exhausted: bool = False,
     token_usage: dict[str, int] | None = None,
+    format_retries: int = 0,
 ) -> dict[str, Any]:
     """Build trace-safe Judge metadata without credentials or headers."""
     metadata: dict[str, Any] = {
@@ -68,6 +79,7 @@ def judge_runtime_metadata(
         "judge_mode": "deepseek" if outcome == "success" else "rules",
         **config.public_metadata(),
         "retry_exhausted": retry_exhausted,
+        "format_retries": format_retries,
     }
     if reason_code:
         metadata["fallback_reason_code"] = reason_code
@@ -125,40 +137,54 @@ class JudgeAgent:
         ) or query_kg(context.crop, context.query)
         runtime = resolve_judge_config()
         if self.use_llm:
-            try:
-                decision = self._run_llm_judge(
-                    context, outputs, debate, kg, debate_round, runtime=runtime
+            format_retries = 0
+            failure: Exception | None = None
+            while True:
+                repair_hint = (
+                    FORMAT_REPAIR_HINT.format(detail=failure)
+                    if isinstance(failure, JudgeResponseFormatError)
+                    else None
                 )
+                try:
+                    decision = self._run_llm_judge(
+                        context,
+                        outputs,
+                        debate,
+                        kg,
+                        debate_round,
+                        runtime=runtime,
+                        repair_hint=repair_hint,
+                    )
+                except JudgeResponseFormatError as exc:
+                    if format_retries >= JUDGE_FORMAT_RETRY_LIMIT:
+                        failure = exc
+                        break
+                    format_retries += 1
+                    failure = exc
+                    _logger.warning(
+                        "Judge response format error, retrying: attempt=%s detail=%s",
+                        format_retries,
+                        redact_error_detail(exc, api_key=runtime.api_key),
+                    )
+                    continue
+                except Exception as exc:  # noqa: BLE001 - single Judge fallback boundary
+                    failure = exc
+                    break
+                if format_retries:
+                    recovered = decision.judge_analysis.setdefault("judge_runtime", {})
+                    recovered.setdefault("format_retries", format_retries)
                 return self._enforce_abstention(decision, context, outputs)
-            except Exception as exc:  # noqa: BLE001 - single Judge fallback boundary
-                reason_code = classify_judge_failure(exc)
-                decision = self._run_rule_judge(context, outputs, debate, kg, debate_round)
-                detail = redact_error_detail(exc, api_key=runtime.api_key)
-                metadata = judge_runtime_metadata(
-                    runtime,
-                    outcome="fallback",
-                    reason_code=reason_code,
-                    detail=f"{type(exc).__name__}: {detail}",
-                    retry_exhausted=reason_code in {
-                        "connection_error", "timeout", "rate_limit", "server_error"
-                    },
-                )
-                _attach_judge_runtime(decision, metadata)
-                decision.debate.missing_evidence.append(
-                    f"LLM Judge 不可用，已回退规则裁决 "
-                    f"[{reason_code}] {type(exc).__name__}: {detail}"
-                )
-                _logger.warning(
-                    "Judge fallback: code=%s provider=%s endpoint=%s model=%s "
-                    "sdk_max_retries=%s detail=%s",
-                    reason_code,
-                    runtime.provider,
-                    runtime.endpoint_id,
-                    runtime.model,
-                    runtime.max_retries,
-                    detail,
-                )
-                return self._enforce_abstention(decision, context, outputs)
+            assert failure is not None
+            return self._fallback_to_rules(
+                context,
+                outputs,
+                debate,
+                kg,
+                debate_round,
+                runtime=runtime,
+                failure=failure,
+                format_retries=format_retries,
+            )
         decision = self._run_rule_judge(context, outputs, debate, kg, debate_round)
         _attach_judge_runtime(
             decision,
@@ -405,7 +431,54 @@ class JudgeAgent:
             summary = f"【第二轮辩论后裁决】{summary}"
         return DecisionOutput(summary=summary, decision=decision, confidence=confidence, risk_level=debate.risk_level, action_plan=action_plan[:6], debate=debate, traces=outputs, judge_mode="rules", need_human_review=need_human_review, reasoning_trace="；".join(trace_parts), judge_analysis={"kg": {"diseases": consistency["kg_diseases"], "triples": kg.get("triples", []), "rules": kg.get("rules", []), "hard_constraints": kg.get("hard_constraints", []), "backend": kg.get("backend", "memory"), "neo4j_connected": kg.get("neo4j_connected", False), "error": kg.get("error")}, "consistency": consistency, "sensor_readings": sensor_readings, "critic": debate.critic, "collective_omission": omission, "kg_evolution": kg_evo, "calibration": self.calibrator.status()})
 
-    def _run_llm_judge(self, context, outputs, debate, kg, debate_round=1, *, runtime=None):
+    def _fallback_to_rules(
+        self,
+        context,
+        outputs,
+        debate,
+        kg,
+        debate_round,
+        *,
+        runtime,
+        failure: Exception,
+        format_retries: int = 0,
+    ) -> DecisionOutput:
+        """Record why the LLM Judge was unusable, then answer with rules."""
+        reason_code = classify_judge_failure(failure)
+        decision = self._run_rule_judge(context, outputs, debate, kg, debate_round)
+        detail = redact_error_detail(failure, api_key=runtime.api_key)
+        metadata = judge_runtime_metadata(
+            runtime,
+            outcome="fallback",
+            reason_code=reason_code,
+            detail=f"{type(failure).__name__}: {detail}",
+            retry_exhausted=reason_code in {
+                "connection_error",
+                "timeout",
+                "rate_limit",
+                "server_error",
+            },
+            format_retries=format_retries,
+        )
+        _attach_judge_runtime(decision, metadata)
+        decision.debate.missing_evidence.append(
+            f"LLM Judge 不可用，已回退规则裁决 "
+            f"[{reason_code}] {type(failure).__name__}: {detail}"
+        )
+        _logger.warning(
+            "Judge fallback: code=%s provider=%s endpoint=%s model=%s "
+            "sdk_max_retries=%s format_retries=%s detail=%s",
+            reason_code,
+            runtime.provider,
+            runtime.endpoint_id,
+            runtime.model,
+            runtime.max_retries,
+            format_retries,
+            detail,
+        )
+        return self._enforce_abstention(decision, context, outputs)
+
+    def _run_llm_judge(self, context, outputs, debate, kg, debate_round=1, *, runtime=None, repair_hint=None):
         config = runtime or resolve_judge_config()
         if not config.configured:
             raise JudgeConfigurationError("未设置 Judge API Key")
@@ -432,6 +505,8 @@ class JudgeAgent:
             {"role": "system", "content": self._judge_system_prompt()},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
         ]
+        if repair_hint:
+            messages.append({"role": "user", "content": repair_hint})
         try:
             resp = client.chat.completions.create(model=config.model, messages=messages, temperature=0.1, response_format={"type": "json_object"})
         except Exception as exc:

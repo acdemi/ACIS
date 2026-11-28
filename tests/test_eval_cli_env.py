@@ -14,6 +14,8 @@ EVAL_CLI_MODULES = (
     "acis.evaluation.evals.fixture_eval",
     "acis.evaluation.evals.runner",
     "acis.evaluation.evals.ablation",
+    "scripts.run_challenge_evaluation",
+    "scripts.run_delivery_eval",
 )
 
 
@@ -78,4 +80,42 @@ def test_ablation_main_calls_load_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "argv", ["ablation", "--max-cases", "1"])
 
     ablation.main()
+    assert len(calls) == 1
+
+
+def test_challenge_eval_main_calls_load_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts import run_challenge_evaluation as challenge
+
+    calls: list[int] = []
+    monkeypatch.setattr(challenge, "load_env", lambda *a, **kw: calls.append(1))
+    monkeypatch.setattr(challenge, "load_challenge_set", lambda *a, **kw: [])
+    monkeypatch.setattr(sys, "argv", ["run_challenge_evaluation"])
+
+    assert challenge.main() == 1
+    assert len(calls) == 1
+
+
+def test_delivery_eval_main_calls_load_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts import run_delivery_eval as delivery
+
+    calls: list[int] = []
+    monkeypatch.setattr(acis_config, "load_env", lambda *a, **kw: calls.append(1))
+    monkeypatch.setattr(
+        delivery,
+        "run",
+        lambda **kw: {
+            "case_count": 0,
+            "aggregate": {
+                "diagnosis_accuracy": {"correct": 0, "scored": 0, "rate": 0.0},
+                "top3_accuracy": {"correct": 0, "scored": 0, "rate": 0.0},
+                "mean_latency_ms": 0.0,
+                "p50_latency_ms": 0.0,
+                "p95_latency_ms": 0.0,
+            },
+        },
+    )
+    monkeypatch.setattr(delivery, "write_reports", lambda summary, path: ("a.json", "a.md"))
+    monkeypatch.setattr(sys, "argv", ["run_delivery_eval"])
+
+    assert delivery.main() == 0
     assert len(calls) == 1
