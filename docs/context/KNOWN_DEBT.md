@@ -1,7 +1,7 @@
 # Known Technical Debt
 
 > 仅登记当前项目仍存在、且会影响复现/结论可信度的问题；历史 Sprint 细节已移出公开树。
-> 更新：2026-11-28（补 L2 三 seed × 三配置真实 LLM Judge 读数与 C1 的负面结论；入口 `load_env()` 缺口已修）。
+> 更新：2026-11-28（补 L2 三 seed × 三配置真实 LLM Judge 读数与 C1 的负面结论；入口 `load_env()` 缺口已修；复核 `tool_router` 时发现评测结果随模拟传感器时段项漂移，见「评测口径」末条）。
 > 上一版：2026-11-27（Docker 实测与冷启动守卫、无 git 归档降级、`tool_router` 过度派发收敛；更正"测试与环境"条目并补充评测/消融缺口与 NO_PROXY 环境陷阱）。
 
 ## 测试与环境
@@ -63,12 +63,25 @@
   `human_review` 的无条件并列派发——`Planner._derive_tools` 原以 `"支持灌溉" in 气象Agent.claim`（18/18 恒真）派发
   `irrigation_control`、以 `debate.missing_evidence`（18/18 恒真）派发 `image_capture`、以 `need_human_review`（9/18）派发
   `human_review`，而传感器异常只认 claim 中的"异常"二字（6 例读数越界全部漏派 `sensor_verify`）。现改为通用阈值收敛：
-  读数越界（`8 < T <= 35`、`40 <= RH <= 70` 之外）或传感器 claim 含"异常"才派 `sensor_verify`；读数越界时缺失证据先复测传感器、
+  读数越界（温度不在 8–35 ℃、湿度不在 40–70 %，端点也算在带内）或传感器 claim 含"异常"才派 `sensor_verify`；读数越界时缺失证据先复测传感器、
   不再追加 `image_capture`；`irrigation_control` 改由裁决文本的水分管理关键词或 `RH > 70`（过湿需排水/停灌）触发；
   `human_review` 降为"无其他具体工具时"的兜底（复核信号仍由 `priority=high` 与 steps 首项承载）。
-  同口径容器 E2E（seed 7、rules、enriched 18 例）：`precision 0.4398→1.0`、`exact 0.0→1.0`、`recall 0.8519→1.0`、
-  `label_accuracy 0.8889→0.8889`（未下降）。未触及 `Capability` 7 项评分口径；阈值取自公开农业温湿适宜带，
+  同口径容器 E2E（seed 7、rules、enriched 18 例，容器时钟落在模拟「白天」时段）：`precision 0.4398→1.0`、
+  `exact 0.0→1.0`、`recall 0.8519→1.0`、`label_accuracy 0.8889→0.8889`（未下降）。**该 `exact=1.0` 是时段相关快照，
+  不是稳定读数——见下一条。**未触及 `Capability` 7 项评分口径；阈值取自公开农业温湿适宜带，
   但标定样本仅 18 例，跨数据集/真实传感器泛化仍待验证。回归用例：`tests/test_planner.py`（新增 8 个边界用例）。
+- **[新发现 2026-11-28] 评测结果随模拟传感器的时段项漂移（`exact` 不是可复现读数）**：
+  模拟读数由 `acis/reasoning/rule_engine/sensor_anomaly.py:20-24` 的 `_tod(hour)` 决定时段项
+  （`6 <= hour <= 18` 时 `temp=+3.0`，否则 `-2.0`；湿度按 `-(at - base_temp) * 1.5` 反向耦合，见 `:36-40`），
+  而 `_gen()` 用 `datetime.now()`，容器 `TZ=UTC` ⇒ 本机 22:00 对应容器 14:00（时段项 +3.0）。
+  同一份代码（`6cc8130` 之后未改路由规则）在不同时段跑同口径 E2E（seed 7、rules、enriched 18 例）：
+  时段项 +3.0 时读数约 28.7 ℃ / 60.2 %，`recall/precision/exact = 1.0/1.0/1.0`；
+  时段项 -2.0 时读数约 24.1 ℃ / 67.0 %，三项退化为 `0.8704/0.8611/0.7222`（5 例失配：`ce_sugar_beet_root_rot_dry`、
+  `ce_cotton_wilt_hot`、`rk_cucumber_downy`、`sc_tomato_irrigate_after_rain`、`sc_cotton_wilt_anomaly`），
+  `label_accuracy` 三次均为 0.8889。归因已用探针锁定：把 `_tod` 钉回 `+3.0`（不改代码，仅进程内替换）即恢复 `1.0/1.0/1.0`。
+  影响面：任何引用 `tool_router_*` 或 `capability_sensor_cross_validation` 的历史读数都必须标明时段；跨时段/跨机器对比不可直接相减。
+  未修原因（本轮范围锁定）：修复需动 `sensor_anomaly.py`（可复现时钟）或 `planner.py` 阈值（本轮冻结），故列为 M4-2 专项。
+  同上时段旧规则基线（`aec29f2` 的 `_derive_tools`）为 `0.8519/0.4306/0.0000`，即当前规则在同时段仍为净改进。
 - **[已解决 2026-11-27] 单例决策漂移**：`ce_tomato_mold_dry`（GT=`叶霉病`，`humidity_offset=-30.0`）在规则路径下因 KG 硬约束触发 `vetoed=True`（`humidity>85.0` vs 当前 `33.3`），此前 `JudgeAgent._run_rule_judge` 跳过 `pathology.claim` 并跌落到 `cultivation.claim`（`"已生成栽培管理建议"`），使 `decision_correctness=0`。方案 A（最小修复，未改数据集、未对单例特判）：在 `_run_rule_judge` 的决策分支中新增一条 `context.intent == "diagnose"` 且 `pathology` 有明确首选（非"病理证据不足"）且 `vetoed` 为真时的分支，输出 `待复核诊断：<pathology.claim>（与环境硬约束冲突，需人工复核）`；`vetoed` 的置信度降权（`min(confidence, 0.6)`）、`need_human_review`、非 `diagnose` 意图与"病理证据不足"的原有兜底均保持不变。回归用例：`tests/test_judge_veto.py`。
 - **历史 accuracy 口径混用**：Phase 4.1/4.2-R/R3 部分报告中的 `accuracy` 是 factor coverage；
   `scripts/generate_stability_report.py` 的旧字段名易被误读为诊断准确率。对应报告已归档/加注；

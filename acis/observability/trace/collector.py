@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import dataclasses
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
@@ -95,14 +95,35 @@ def _serialize_plan(plan: ExecutionPlan | None) -> dict[str, Any]:
     return {"enabled": True, **dataclasses.asdict(plan)}
 
 
-def _serialize_tool_result(result: ToolRoutingResult | None) -> dict[str, Any]:
+def _serialize_execution(execution: Sequence[Any] | None) -> list[dict[str, Any]] | None:
+    if execution is None:
+        return None
+    payload: list[dict[str, Any]] = []
+    for item in execution:
+        if hasattr(item, "to_dict"):
+            payload.append(dict(item.to_dict()))
+        else:
+            payload.append(dict(item))
+    return payload
+
+
+def _serialize_tool_result(
+    result: ToolRoutingResult | None,
+    execution: Sequence[Any] | None = None,
+) -> dict[str, Any]:
     if result is None:
         return {"enabled": False}
-    return {
+    payload: dict[str, Any] = {
         "enabled": True,
         "requests": [dataclasses.asdict(request) for request in result.requests],
         "unresolved": list(result.unresolved),
     }
+    serialized = _serialize_execution(execution)
+    if serialized is not None:
+        # Additive: only present when the optional executor ran, so a plain run
+        # keeps the historical tool_router payload (and every metric) unchanged.
+        payload["execution"] = serialized
+    return payload
 
 
 def _build_metrics(
@@ -197,8 +218,12 @@ class TraceCollector:
     def record_planner(self, plan: ExecutionPlan | None) -> TraceEvent:
         return self.record("planner", _serialize_plan(plan))
 
-    def record_tool_router(self, result: ToolRoutingResult | None) -> TraceEvent:
-        return self.record("tool_router", _serialize_tool_result(result))
+    def record_tool_router(
+        self,
+        result: ToolRoutingResult | None,
+        execution: Sequence[Any] | None = None,
+    ) -> TraceEvent:
+        return self.record("tool_router", _serialize_tool_result(result, execution))
 
     def record_metrics(
         self,
@@ -233,6 +258,7 @@ def collect_pipeline_trace(
     decision: DecisionOutput,
     plan: ExecutionPlan | None,
     tool_result: ToolRoutingResult | None,
+    tool_execution: Sequence[Any] | None = None,
     trace_id: str | None = None,
     clock: Callable[[], str] | None = None,
     duration_ms: float = 0.0,
@@ -258,7 +284,7 @@ def collect_pipeline_trace(
     collector.record_critic(debate)
     collector.record_judge(decision)
     collector.record_planner(plan)
-    collector.record_tool_router(tool_result)
+    collector.record_tool_router(tool_result, tool_execution)
     collector.record_metrics(
         agent_outputs=agent_outputs,
         debate=debate,

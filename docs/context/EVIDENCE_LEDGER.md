@@ -1,7 +1,7 @@
 # ACIS Evidence Ledger
 
 > 证据台账：只登记有来源、可复核的事实/观察与明确标注的假设；未经验证的声称不入账。
-> 更新：2026-11-28（补 L2 三 seed × 三配置的真实 LLM Judge 稳态表，含 C1 label_accuracy / abstention 的负面读数，以及两个评测脚本入口未调 `load_env()` 的修复；E033–E036）。
+> 更新：2026-11-28（新增 M4-1 `ToolExecutor` 证据 E037，以及 `tool_router` 读数随模拟时段项漂移的复核证据 E038；上一版补 L2 三 seed × 三配置真实 LLM Judge 稳态表与两个评测脚本入口 `load_env()` 修复，E033–E036）。
 > 上一版：2026-11-27（rules-only 18 例路由基线与同口径重跑、L2 三 seed（rules-only）稳态表、容器/宿主 519 passed 与工程化门禁证据 E021–E032）。
 > 更早：2026-10-24（补充 Phase 6 基线与指标口径；历史材料移出公开树后仅保留摘要）。
 > 口径提醒：历史报告中的 `accuracy` 在部分报告里指 **factor coverage**，不是诊断准确率；
@@ -26,7 +26,7 @@
 | E019 | Phase 4.2-R 真实链路 216 次调用中 191 次规则回退，服务仍可用 | Observation | 历史 raw 结果与诊断报告（现保存在仓库外本地归档）；公开报告保留摘要 | Confirmed（回退率事实，不是模型效果） |
 | E020 | 离线固定评测（12 例）可重复：两次运行输出哈希一致 | Fact | `reports/delivery_eval/summary.json` / `.md`；`scripts/run_delivery_eval.py` | Confirmed |
 | E021 | Docker 容器 acis-verify2 内 rules-only 评测（enriched.json 18 例、seed 7、judge_mode=rules、use_langgraph=True）录得 label_accuracy 0.888889、tool_router_recall 0.851852、tool_router_precision 0.439815、tool_router_exact 0.0 | Fact | `results/metrics.csv`：18 个 case 行 + 1 个 `__aggregate__` 汇总行，judge_total_tokens 合计 0；复算方式为排除 `__aggregate__` 后按 18 行取均值，四值逐一复现 | Confirmed（18 例、单 seed 7、rules 口径） |
-| E022 | 同数据集同 seed 重跑（输出目录 `results/docker-verify/router-opt/`）录得 label_accuracy 0.888889、tool_router_recall 1.0、tool_router_precision 1.0、tool_router_exact 1.0（18 例全部 exact 命中）；本轮规则改动仅限 `acis/reasoning/planner/planner.py`（`_SENSOR_T_MIN=8.0`、`_SENSOR_T_MAX=35.0`、`_SENSOR_RH_MIN=40.0`、`_SENSOR_RH_MAX=70.0`、`_IRRIGATION_KEYWORDS`、`list(dict.fromkeys(tools))` 去重），Capability 7 项与评分口径未改 | Fact | `results/docker-verify/router-opt/metrics.csv` + `results/docker-verify/router-opt/summary.md`（声明 dataset 18 cases）；judge_mode=rules、0 judge token | Confirmed（**18 例标定结果，存在样本外泛化风险，不能外推为普遍路由质量**） |
+| E022 | 同数据集同 seed 重跑（输出目录 `results/docker-verify/router-opt/`）录得 label_accuracy 0.888889、tool_router_recall 1.0、tool_router_precision 1.0、tool_router_exact 1.0（18 例全部 exact 命中）；本轮规则改动仅限 `acis/reasoning/planner/planner.py`（`_SENSOR_T_MIN=8.0`、`_SENSOR_T_MAX=35.0`、`_SENSOR_RH_MIN=40.0`、`_SENSOR_RH_MAX=70.0`、`_IRRIGATION_KEYWORDS`、`list(dict.fromkeys(tools))` 去重），Capability 7 项与评分口径未改 | Fact | `results/docker-verify/router-opt/metrics.csv` + `results/docker-verify/router-opt/summary.md`（声明 dataset 18 cases）；judge_mode=rules、0 judge token | Confirmed（**18 例标定结果，存在样本外泛化风险，不能外推为普遍路由质量**；该 1.0 与模拟传感器时段项绑定，跨时段复现会退化，见 E038） |
 | E023 | 上述两次运行 label_accuracy 同为 0.888889，差异只出现在 tool_router 三项指标（recall 0.851852→1.0、precision 0.439815→1.0、exact 0.0→1.0） | Observation | 对比 `results/metrics.csv` 与 `results/docker-verify/router-opt/metrics.csv`；两次 case 集合相同（各 18 例 + `__aggregate__`），期望工具集合取自同一 enriched.json | Confirmed（同数据集同 seed 的一次前后对比，非消融设计，不含架构对照） |
 | E024 | L2 三 seed（7 / 42 / 123）× C0 / C1 / C2 × 6 cases 的稳态表（rules-only、0 judge token）录得三配置 factor_coverage mean 0.2083、std 0.0000，factor_coverage_level 0.8333，factor_ece 0.7167，label_accuracy 0.8333，label_ece 0.1167，每配置 scored cases = 18，无 NaN / None | Fact | `results/l2-3seeds/stability_metrics.json`（`seeds`、`configs`、`factor_scored_cases`，精确值 0.20833333333333334）与 `results/l2-3seeds/stability_report.md`；生成命令 `python -m scripts.generate_stability_report --arm-root results/l2-3seeds --output results/l2-3seeds/stability_report.md --metrics-json results/l2-3seeds/stability_metrics.json` | Confirmed（rules-only；口径提醒：表中 factor_coverage 即旧报告的 accuracy） |
 | E025 | 上表 std 全为 0.0000 是 rules-only 路径的必然产物——决策与 seed / 配置臂无关；该表**不能**用于跨 seed 稳定性结论 | Observation | 同一 `stability_metrics.json` 中 C0 / C1 / C2 逐项数值相同；`stability_report.md` 标注 `Coherence judge: rule engine`、`seeds: [7, 42, 123]` | Confirmed（受限结论：只证明命令链与产物可复现，不证明稳定性或配置优劣） |
@@ -41,6 +41,8 @@
 | E034 | 同一批运行中 C1 的诊断侧读数**没有**优势：label_accuracy C0 0.7778±0.0786、C1 0.7778±0.0786、C2 0.7222±0.0786；abstention_rate C0 5.5567%±7.8583、C1 5.5567%±7.8583、C2 11.1133%±7.8583；label_ece C0 0.3169±0.0743、C1 0.3133±0.1958、C2 0.3322±0.1049；逐 seed 上 C1 的 label_accuracy 为 0.6667 / 0.8333 / 0.8333（C0 为 0.8333 / 0.6667 / 0.8333） | Fact | 同上 `stability_report.md` `## 1` 表；逐 seed 值取自各臂 `results/l2-llm/seed<seed>/<arm>/runner/metrics.csv` 的 `__aggregate__.accuracy`（该列即 label_accuracy，见 `docs/context/METRICS_CONTRACT.md` §1 别名说明） | Confirmed（负面读数按原样入账：C1 仅在 factor 覆盖上领先，诊断准确率与 C0 持平，factor_ece 反而更高即校准更差） |
 | E035 | 三 seed 共 54 个 (seed, arm, case) 运行全部由真实 LLM Judge 完成：judge_mode `deepseek` 54/54、`outcome=success` 54/54、fallback 0、`format_retries>0` 0 次、`retry_exhausted` 0 次；token 合计 539,869（seed 7 = 182,740，逐例 8,703–11,628） | Fact | 各臂 case JSON 的 `judge_runtime`（`outcome` / `token_usage.judge_total_tokens` / `format_retries` / `retry_exhausted`）；汇总脚本 `results/l2-llm/tools/summarize_3seeds.py`（本地产物，不入库）；`stability_report.md` `## 1a` 显示三配置 fallback rate 0.00% | Confirmed（token 为当次 API 计量，随 prompt 变化） |
 | E036 | `scripts/run_challenge_evaluation.py` 与 `scripts/run_delivery_eval.py` 的 `main()` 此前未调用 `load_env()`，导致 `.env` 中的 Judge 凭据不生效、`--llm-judge` 静默回退 rules（`code=missing_credentials`）；现两个入口均在 `main()` 首行调用 `load_env()`（`acis/config.py:59` 用 `os.environ.setdefault`，不覆盖真实环境变量），并有单测锁定 | Fact | `scripts/run_challenge_evaluation.py:328` 起的 `main()`、`scripts/run_delivery_eval.py:508` 起的 `main()`；`tests/test_eval_cli_env.py`（模块导入不调用 + 两个 main 各调用一次，12 passed）；修复前后对照：同一容器内 1 例 `--llm-judge` 由 `fallback missing_credentials` 变为 `judge_mode=deepseek`、`token_usage.judge_total_tokens=11446` | Confirmed |
+| E037 | M4-1 执行层落地且零行为改动：新增 `acis/reasoning/tool_router/executor.py`（`ToolExecutionResult` / `ToolRegistry` / `ToolExecutor` / `build_tool_executor`，默认未挂载、挂载后默认 `dry_run=True`），执行器关闭与 `ACIS_ENABLE_TOOL_EXECUTOR=1`（dry-run）两次同口径 E2E 的 `accuracy / confidence / recall / precision / exact` 逐位相同（0.888889 / 0.536111 / 0.870370 / 0.861111 / 0.722222） | Fact | `acis/reasoning/tool_router/executor.py`；`acis/core/orchestrator.py`（`_execute_tool_requests`、`last_tool_execution`）；`acis/observability/trace/collector.py`（`tool_execution` 为 additive 字段，未挂载时不写入）；`tests/test_tool_executor.py`（20 例）；两次运行目录 `results/docker-verify/m4-1/executor-off`、`results/docker-verify/m4-1/executor-dryrun` | Confirmed（宿主 543 passed / 2 skipped；容器 543 passed / 2 skipped / 0 failed） |
+| E038 | `tool_router` 三项指标不是时段无关读数：`sensor_anomaly._tod(datetime.now().hour)` 在 6–18 点给 `temp=+3.0`、其余时段 `-2.0`，容器 `TZ=UTC` 使本机 22:00 落在 `+3.0` 窗口。同代码同 seed 三组 E2E：旧规则（`aec29f2` 的 `_derive_tools`）当前时段 0.8519 / 0.4306 / 0.0000；新规则当前时段 0.8704 / 0.8611 / 0.7222（5 例失配）；新规则把 `_tod` 进程内钉回 `+3.0` 得 1.0 / 1.0 / 1.0；三次 `label_accuracy` 均 0.888889 | Fact | `acis/reasoning/rule_engine/sensor_anomaly.py:20-24`（`_tod`）、`:36-40`（湿度耦合）；探针脚本（本地产物，不入库）`results/docker-verify/m4-1/tools/{replay_baseline_rules.py,pin_day_clock.py,pin_night_clock.py}`；运行目录 `results/docker-verify/m4-1/{baseline-hour,executor-off,pinned-day-clock,pinned-night-clock}` | Confirmed（**`exact=1.0` 属时段相关快照**；跨时段/跨机器不可直接相减，登记于 `KNOWN_DEBT.md`「评测口径」末条） |
 
 ## 数据来源
 
@@ -64,7 +66,7 @@
   需要复核时从仓库外本地归档恢复，不把候选知识当作已验证知识。
 - 历史报告中的 `accuracy` 一律先确认口径；无法确认的不用作“诊断准确率”证据。
 
-## 如何复核（E021–E036）
+## 如何复核（E021–E038）
 
 全部命令在仓库根执行（Windows + git bash；Python 用项目 `.venv`，读 JSON 一律 `encoding='utf-8'`）。
 
@@ -104,6 +106,7 @@ python scripts/generate_stability_report.py \
 .venv/Scripts/python.exe -m ruff check acis tests scripts
 .venv/Scripts/python.exe -m pytest tests/test_mcp_server_contract.py -q
 .venv/Scripts/python.exe -m pytest tests/test_eval_cli_env.py -q   # E036
+.venv/Scripts/python.exe -m pytest tests/test_tool_executor.py -q      # E037（执行器默认未挂载）
 ```
 
 复算 E021–E023 的四个指标（排除 `__aggregate__` 汇总行后取 18 行均值）：

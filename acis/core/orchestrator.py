@@ -23,6 +23,7 @@ import random
 import sys
 from pathlib import Path
 from time import perf_counter
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from acis.agents.case_memory_agent import CaseMemoryAgent
@@ -45,6 +46,9 @@ from acis.observability.trace import Trace, collect_pipeline_trace, export_trace
 from acis.reasoning.debate.engine import DebateEngine
 from acis.reasoning.planner import ExecutionPlan, build_planner
 from acis.reasoning.tool_router import ToolRouter, ToolRoutingResult
+
+if TYPE_CHECKING:
+    from acis.reasoning.tool_router.executor import ToolExecutionResult
 
 logger = logging.getLogger(__name__)
 
@@ -281,6 +285,23 @@ def build_diagnosis_report(
     }
 
 
+def _execute_tool_requests(result: ToolRoutingResult | None) -> list[ToolExecutionResult] | None:
+    """Optionally execute routed requests; ``None`` when the layer is unmounted.
+
+    The executor is opt-in (``ACIS_ENABLE_TOOL_EXECUTOR``) and defaults to
+    ``dry_run=True``, so a plain run keeps today's behaviour: no tool is
+    invoked and the trace payload stays byte-identical.
+    """
+    if result is None or not result.requests:
+        return None
+    from acis.reasoning.tool_router.executor import build_tool_executor
+
+    executor = build_tool_executor()
+    if executor is None:
+        return None
+    return list(executor.execute_all(result.requests))
+
+
 class AgentOrchestrator:
     def __init__(self, use_langgraph: bool = True, use_llm_judge: bool = False, use_llm_critic: bool = False):
         self.use_langgraph = use_langgraph
@@ -304,6 +325,7 @@ class AgentOrchestrator:
         self.last_execution_plan: ExecutionPlan | None = None
         self.tool_router = ToolRouter() if self.planner is not None else None
         self.last_tool_requests: ToolRoutingResult | None = None
+        self.last_tool_execution: list[ToolExecutionResult] | None = None
         self.last_trace: Trace | None = None
         self._compiled_graph = self._build_langgraph() if use_langgraph else None
 
@@ -313,6 +335,7 @@ class AgentOrchestrator:
         self.last_trace = None
         self.last_execution_plan = None
         self.last_tool_requests = None
+        self.last_tool_execution = None
         decision = self._run_core(query, image_path)
         if not hasattr(decision, "status"):
             decision.status = "success"
@@ -320,6 +343,7 @@ class AgentOrchestrator:
             self.last_execution_plan = self.planner.plan(decision)
             if self.tool_router is not None:
                 self.last_tool_requests = self.tool_router.route(self.last_execution_plan)
+                self.last_tool_execution = _execute_tool_requests(self.last_tool_requests)
         if any(
             (output.execution or {}).get("status") in {"failed", "degraded"}
             for output in decision.traces
@@ -411,6 +435,7 @@ class AgentOrchestrator:
             decision=decision,
             plan=self.last_execution_plan,
             tool_result=self.last_tool_requests,
+            tool_execution=self.last_tool_execution,
             trace_id=trace_id,
             duration_ms=duration_ms,
         )
