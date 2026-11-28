@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
+from acis import __version__
 from acis.api.auth import (
     ACTIVE_SCOPES,
     MIN_API_KEY_LENGTH,
@@ -29,6 +30,7 @@ from acis.api.auth import (
     api_key_is_usable,
     api_key_matches,
     authenticate_identity,
+    extract_api_key,
     issue_session_token,
     load_auth_policy,
     require_scope,
@@ -55,7 +57,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Agri AI Gateway", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="Agri AI Gateway", version=__version__, lifespan=lifespan)
 WEB_DIST_DIR = web_dist_dir()
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_PIXELS = 40_000_000
@@ -79,12 +81,37 @@ _issue_session_token = issue_session_token
 _session_token_valid = session_token_valid
 
 
+LOOPBACK_CLIENT_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
+
+
 def _same_origin_request(request: Request) -> bool:
     """Reject cross-site session minting while allowing non-browser clients."""
     origin = request.headers.get("origin", "").rstrip("/")
     if not origin:
         return True
     return origin == str(request.base_url).rstrip("/")
+
+
+def _client_host(request: Request) -> str:
+    client = getattr(request, "client", None)
+    return str(getattr(client, "host", "") or "").strip().lower()
+
+
+def _is_loopback_client(request: Request) -> bool:
+    host = _client_host(request)
+    if host.startswith("::ffff:"):
+        host = host[len("::ffff:"):]
+    return host in LOOPBACK_CLIENT_HOSTS
+
+
+def _session_request_allowed(request: Request, expected: str) -> bool:
+    """Loopback browsers may mint a session; remote callers must prove the key."""
+    if not _same_origin_request(request):
+        return False
+    if _is_loopback_client(request):
+        return True
+    provided = extract_api_key(request)
+    return bool(provided) and api_key_matches(provided, expected)
 
 
 class DiagnoseRequest(BaseModel):
@@ -127,7 +154,9 @@ def create_session(request: Request) -> Response:
 
     The static frontend no longer asks the user to paste the API key. Browsers
     receive an HttpOnly, SameSite=Strict, signed cookie instead; programmatic
-    clients can keep using ``X-API-Key``.
+    clients can keep using ``X-API-Key``. Only loopback callers mint a cookie
+    without proving the key, so exposing the API beyond localhost cannot turn
+    this convenience into an unauthenticated admin session.
     """
     policy = load_auth_policy()
     if policy.mode == MODE_KEYS:
@@ -141,8 +170,11 @@ def create_session(request: Request) -> Response:
             status_code=503,
             detail="ACIS_API_KEY must contain at least 32 characters",
         )
-    if not _same_origin_request(request):
-        raise HTTPException(status_code=403, detail="cross-origin session request denied")
+    if not _session_request_allowed(request, expected):
+        raise HTTPException(
+            status_code=403,
+            detail="session is available to loopback clients or a valid API key",
+        )
     response = JSONResponse({"status": "ok", "expires_in": SESSION_TTL_SECONDS})
     response.set_cookie(
         SESSION_COOKIE,

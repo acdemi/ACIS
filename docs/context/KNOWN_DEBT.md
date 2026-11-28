@@ -1,7 +1,7 @@
 # Known Technical Debt
 
 > 仅登记当前项目仍存在、且会影响复现/结论可信度的问题；历史 Sprint 细节已移出公开树。
-> 更新：2026-11-28（M4-4：双 MCP 归一，知识域只剩 `agri-knowledge-graph` 一个对外 server，RAG 侧转为纯进程内模块；M4-3：API 多 Key + Scope 鉴权已落地，遗留见「安全 / 鉴权」末条；M4-2：传感器读数源已可插拔，默认 mock 与改造前字节一致；检测三层仍只读模拟器，见「可靠性 / 诊断」末条）。上一版补 L2 三 seed × 三配置真实 LLM Judge 读数与 C1 的负面结论；入口 `load_env()` 缺口已修；复核 `tool_router` 时发现评测结果随模拟传感器时段项漂移，见「评测口径」末条。
+> 更新：2026-11-28（M4-4：双 MCP 归一，知识域只剩 `agri-knowledge-graph` 一个对外 server，RAG 侧转为纯进程内模块；M4-3：API 多 Key + Scope 鉴权已落地，遗留见「安全 / 鉴权」末条；M4-2：传感器读数源已可插拔，默认 mock 与改造前字节一致；检测三层仍只读模拟器，见「可靠性 / 诊断」末条）。上一版补 L2 三 seed × 三配置真实 LLM Judge 读数与 C1 的负面结论；入口 `load_env()` 缺口已修；复核 `tool_router` 时发现评测结果随模拟传感器时段项漂移，见「评测口径」末条；v1.0.1 第二波已收口 Neo4j/factor-coverage 静默失败、TEST_BASELINE 时段标注、`.env.example` 配置补全、CI 最小权限与 API 版本动态化。
 > 上一版：2026-11-27（Docker 实测与冷启动守卫、无 git 归档降级、`tool_router` 过度派发收敛；更正"测试与环境"条目并补充评测/消融缺口与 NO_PROXY 环境陷阱）。
 
 ## 测试与环境
@@ -82,6 +82,8 @@
   影响面：任何引用 `tool_router_*` 或 `capability_sensor_cross_validation` 的历史读数都必须标明时段；跨时段/跨机器对比不可直接相减。
   未修原因（本轮范围锁定）：修复需动 `sensor_anomaly.py`（可复现时钟）或 `planner.py` 阈值（本轮冻结），故列为 M4-2 专项。
   同上时段旧规则基线（`aec29f2` 的 `_derive_tools`）为 `0.8519/0.4306/0.0000`，即当前规则在同时段仍为净改进。
+  *2026-11-28 第二波*：`docs/context/TEST_BASELINE.md` 的对照基线已标注为时段相关快照（E038）；
+  底层 `_tod` 行为未改，需要稳定复现时设置 `ACIS_FIXED_NOW`。
 - **[已解决 2026-11-27] 单例决策漂移**：`ce_tomato_mold_dry`（GT=`叶霉病`，`humidity_offset=-30.0`）在规则路径下因 KG 硬约束触发 `vetoed=True`（`humidity>85.0` vs 当前 `33.3`），此前 `JudgeAgent._run_rule_judge` 跳过 `pathology.claim` 并跌落到 `cultivation.claim`（`"已生成栽培管理建议"`），使 `decision_correctness=0`。方案 A（最小修复，未改数据集、未对单例特判）：在 `_run_rule_judge` 的决策分支中新增一条 `context.intent == "diagnose"` 且 `pathology` 有明确首选（非"病理证据不足"）且 `vetoed` 为真时的分支，输出 `待复核诊断：<pathology.claim>（与环境硬约束冲突，需人工复核）`；`vetoed` 的置信度降权（`min(confidence, 0.6)`）、`need_human_review`、非 `diagnose` 意图与"病理证据不足"的原有兜底均保持不变。回归用例：`tests/test_judge_veto.py`。
 - **历史 accuracy 口径混用**：Phase 4.1/4.2-R/R3 部分报告中的 `accuracy` 是 factor coverage；
   `scripts/generate_stability_report.py` 的旧字段名易被误读为诊断准确率。对应报告已归档/加注；
@@ -114,6 +116,10 @@
   评测器与真实链路口径尚未完全对齐。
 - **静默失败路径**：持久化失败、LangGraph 回退、自一致性采样失败已加日志，但仍可能有未覆盖异常；
   故障注入只验证了部分路径。
+  *2026-11-28 第二波*：Neo4j 驱动/探测/查询异常已补 warning，失败时返回
+  `neo4j_query_failed:<ExceptionType>` 并与“确实无命中”区分（`tests/test_kg_adapter_failures.py`）；
+  Challenge factor coverage 的 LLM 失败已记录 warning 并输出 `coverage_mode` /
+  `fallback_reason_code`（`calc_factor_coverage_detail`，旧浮点 API 不变）。
 - **视觉/传感器为模拟或 mock**：真实视觉模型效果未验证；传感器与天气不是真实数据，
   不能用于生产或田间结论。
 - **[部分解决 2026-11-28] 传感器读数源已可插拔，异常检测三层仍只读模拟器**：
@@ -139,6 +145,13 @@
 - **依赖裸奔（旧 A11/C5）已收口**：新增 `requirements-dev.txt`（测试/lint 门禁所需，CI 与本地同一条命令）
   与 `.github/workflows/ci.yml`（`lint` / `tests` / `web` 三个 job）；测试数字唯一事实源为
   `docs/context/TEST_BASELINE.md`。
+- **[已解决 2026-11-28] `.env.example` 配置漂移**：M4 执行层/传感器、路径覆盖、研究校准与
+  KG 草稿、Judge session id 已补入模板；未知值仍按代码默认安全降级。
+- **[部分解决 2026-11-28] CI 供应链**：`.github/workflows/ci.yml` 已加顶层
+  `permissions: contents: read`；`requirements-lock.txt` 为 Windows/Py3.13 专用，CI 继续用
+  `requirements-dev.txt` 解析；action SHA 固定与跨平台 lock 仍未做。
+- **[已解决 2026-11-28] API 版本漂移**：`acis/api/app.py` 改用 `acis.__version__`，
+  `/openapi.json` 的 `info.version` 与包版本一致（`tests/test_api_version.py`）。
 - **[非缺陷] pillow 声明被误判为冗余（旧 C4）**：`import PIL` 字面量为 0，但 `from PIL import Image` 有真实
   引用 7 处（`acis/api/app.py:21`、`acis/cli.py:37` doctor 检查、`scripts/generate_stability_report.py:336`
   与 `:868`、`tests/test_delivery_cases_v1.py:315` 与 `:334`、`tests/test_web_frontend.py:5`），

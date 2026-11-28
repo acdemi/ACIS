@@ -18,6 +18,7 @@ absent, so these tests never hit the network.
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,9 @@ from acis.evaluation.openmetaphysics.evaluation.challenge_scorer import (
     ChallengeScoringError,
     calc_abstention_rate,
     calc_confidence_calibration,
+    calc_factor_coverage,
+    calc_factor_coverage_detail,
+    calc_factor_scores_detail,
     calc_reasoning_coherence,
     normalize_decision_label,
 )
@@ -259,6 +263,90 @@ def test_coherence_llm_failure_falls_back_to_rules(
         output, ["evidence_insufficient", "info_request", "backside_mold"]
     )
     assert score == 3  # rule fallback covers all three factors
+
+
+def test_factor_coverage_detail_marks_llm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+
+    def fake_llm(text: str, factors: list[str]) -> dict[str, bool]:
+        return {factor: True for factor in factors}
+
+    monkeypatch.setattr(
+        "acis.evaluation.openmetaphysics.evaluation.challenge_scorer._llm_factor_coverage",
+        fake_llm,
+    )
+
+    fraction, mode, reason = calc_factor_coverage_detail(
+        {"decision": "x", "reasoning_trace": "y"}, ["f1", "f2"], use_llm=True
+    )
+
+    assert fraction == 1.0
+    assert mode == "llm"
+    assert reason is None
+
+
+def test_factor_coverage_detail_marks_rule_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+
+    def broken_llm(text: str, factors: list[str]) -> dict[str, bool]:
+        raise ValueError("bad json")
+
+    monkeypatch.setattr(
+        "acis.evaluation.openmetaphysics.evaluation.challenge_scorer._llm_factor_coverage",
+        broken_llm,
+    )
+
+    with caplog.at_level(
+        logging.WARNING,
+        logger="acis.evaluation.openmetaphysics.evaluation.challenge_scorer",
+    ):
+        fraction, mode, reason = calc_factor_coverage_detail(
+            {"decision": "x", "reasoning_trace": "f1"}, ["f1"], use_llm=True
+        )
+
+    assert fraction == 1.0
+    assert mode == "rule_fallback"
+    assert reason == "llm_factor_coverage_failed:ValueError"
+    assert any(
+        "LLM factor coverage failed" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+def test_factor_coverage_legacy_float_api_is_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+
+    value = calc_factor_coverage(
+        {"decision": "x", "reasoning_trace": "backside_mold"},
+        ["backside_mold"],
+        use_llm=False,
+    )
+
+    assert isinstance(value, float)
+    assert value == 1.0
+
+
+def test_factor_scores_detail_returns_mode_and_two_numbers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+
+    fraction, level, mode, reason = calc_factor_scores_detail(
+        {"decision": "x", "reasoning_trace": "backside_mold"},
+        ["backside_mold"],
+        use_llm=False,
+    )
+
+    assert (fraction, level) == (1.0, 3)
+    assert mode == "rule"
+    assert reason is None
 
 
 def test_coherence_rejects_empty_factors() -> None:

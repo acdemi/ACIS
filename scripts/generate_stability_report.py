@@ -49,7 +49,7 @@ from acis.core.decision import decision_correctness
 from acis.evaluation.openmetaphysics.evaluation.challenge_scorer import (
     calc_abstention_rate,
     calc_confidence_calibration,
-    calc_factor_scores,
+    calc_factor_scores_detail,
 )
 
 #: Config labels in a fixed display order.
@@ -139,10 +139,15 @@ def _case_metrics(record: dict[str, Any], *, use_llm: bool) -> dict[str, Any]:
         "summary": record.get("summary", ""),
         "action_plan": record.get("action_plan", []),
     }
+    coverage_mode: str | None = None
+    coverage_fallback_reason: str | None = None
     if factors:
-        coverage, factor_level = calc_factor_scores(
-            output, factors, use_llm=use_llm
-        )
+        (
+            coverage,
+            factor_level,
+            coverage_mode,
+            coverage_fallback_reason,
+        ) = calc_factor_scores_detail(output, factors, use_llm=use_llm)
     else:
         coverage, factor_level = None, None
     ground_truth = record.get("ground_truth")
@@ -173,6 +178,8 @@ def _case_metrics(record: dict[str, Any], *, use_llm: bool) -> dict[str, Any]:
         "judge_mode": record.get("judge_mode"),
         "fallback_state": fallback_state,
         "fallback_reason": runtime.get("fallback_reason_code"),
+        "coverage_mode": coverage_mode,
+        "coverage_fallback_reason": coverage_fallback_reason,
     }
 
 

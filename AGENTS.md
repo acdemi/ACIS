@@ -60,8 +60,8 @@ LangGraph 失败/不可用时回退 `AgentOrchestrator.run_rules`）。评测链
 **沙箱权限口径（本机）**：受限沙箱下 `python -m pytest`（`tmp_path` 建目录报 `WinError 5`）与
 `npm --prefix web run test`（esbuild `spawn EPERM`）**必然失败**，属权限限制而非业务回归，需用
 `danger-full-access` 执行；`python -m ruff check` 与 `npm --prefix web run typecheck` 在受限模式下
-即可通过。当前基线以 `docs/context/TEST_BASELINE.md` 为准（`tests/` 47 个文件，全量
-**602 passed / 2 skipped / exit 0**；2 个 skip 为仓库外 Phase 4 harness 缺失）。
+即可通过。当前基线以 `docs/context/TEST_BASELINE.md` 为准（`tests/` 53 个文件，全量
+**630 passed / 2 skipped / exit 0**；2 个 skip 为仓库外 Phase 4 harness 缺失）。
 
 **`NO_PROXY` 陷阱**：若代理工具注入了含 `[::1]` 的 `NO_PROXY`/`no_proxy`（大小写两份），
 `httpx 0.28.1` 会在 `QdrantClient(...)` 构造期抛 `httpx.InvalidURL: Invalid port: ':1]'`，
