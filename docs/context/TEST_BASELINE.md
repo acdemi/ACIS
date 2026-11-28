@@ -1,6 +1,6 @@
 # 测试与门禁基线（单一事实源）
 
-> 更新：2026-11-28（M4-3 API 多 Key + Scope 鉴权新增 22 例；M4-2 `SensorProvider` 新增 31 例）。本文件是「当前测试数字」的唯一事实源；README、`KNOWN_DEBT.md` 与本文件不一致时以本文件为准。
+> 更新：2026-11-28（M4-4 双 MCP 归一：`tests/test_mcp_server_contract.py` 由 8 例扩为 14 例；M4-3 API 多 Key + Scope 鉴权新增 22 例；M4-2 `SensorProvider` 新增 31 例）。本文件是「当前测试数字」的唯一事实源；README、`KNOWN_DEBT.md` 与本文件不一致时以本文件为准。
 > 刷新方式：跑完下列命令后更新数字与日期，不要只改一处。
 
 ## 1. 当前基线
@@ -8,9 +8,9 @@
 | 项 | 值 | 命令 / 环境 |
 |---|---|---|
 | 测试文件数 | 47（`tests/test_*.py`） | `ls -1 tests/test_*.py | wc -l` |
-| 收集用例数 | 596 | `python -m pytest -q --collect-only` |
-| 宿主全量（Windows + Python 3.13 `.venv`） | **596 passed / 2 skipped / 0 failed** | `python -m pytest -q` |
-| 容器全量（`agri-acis-api:1.0.0`，Python 3.11，镜像内无 `git`/`matplotlib`/`pytest`） | **596 passed / 2 skipped / 0 failed** | 见 §3 容器配方（先 `pip install pytest`） |
+| 收集用例数 | 602 | `python -m pytest -q --collect-only` |
+| 宿主全量（Windows + Python 3.13 `.venv`） | **602 passed / 2 skipped / 0 failed** | `python -m pytest -q` |
+| 容器全量（`agri-acis-api:1.0.0`，Python 3.11，镜像内无 `git`/`matplotlib`/`pytest`） | **602 passed / 2 skipped / 0 failed** | 见 §3 容器配方（先 `pip install pytest`） |
 | Ruff | `All checks passed!` | `python -m ruff check acis tests scripts` |
 | 两个 skip 的原因 | `tests/test_phase4_harness_runtime.py:11`、`tests/test_phase4_reliability.py:10` —— Phase 4 直接 harness 不在本仓库 | 属已知缺口，见 `KNOWN_DEBT.md` |
 
@@ -34,7 +34,7 @@ npm --prefix web run test
 | `requirements.docker.txt` | 镜像瘦身运行时 | 只有 API 必需项；视觉/异常检测/校准自动降级 |
 | `requirements-dev.txt` | 测试与 lint 门禁（CI 用） | `-r requirements.docker.txt` + `numpy` / `pytest` / `ruff` / `matplotlib` |
 
-结论：**跑测试不需要 torch**。容器实测证明 596 个用例在瘦运行时下全绿；需要真实视觉推理时才装 `requirements.txt`。
+结论：**跑测试不需要 torch**。容器实测证明 602 个用例在瘦运行时下全绿；需要真实视觉推理时才装 `requirements.txt`。
 
 ## 3. 容器内验证配方（Windows 宿主）
 

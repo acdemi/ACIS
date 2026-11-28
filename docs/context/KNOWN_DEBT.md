@@ -1,7 +1,7 @@
 # Known Technical Debt
 
 > 仅登记当前项目仍存在、且会影响复现/结论可信度的问题；历史 Sprint 细节已移出公开树。
-> 更新：2026-11-28（M4-3：API 多 Key + Scope 鉴权已落地，遗留见「安全 / 鉴权」末条；M4-2：传感器读数源已可插拔，默认 mock 与改造前字节一致；检测三层仍只读模拟器，见「可靠性 / 诊断」末条）。上一版补 L2 三 seed × 三配置真实 LLM Judge 读数与 C1 的负面结论；入口 `load_env()` 缺口已修；复核 `tool_router` 时发现评测结果随模拟传感器时段项漂移，见「评测口径」末条。
+> 更新：2026-11-28（M4-4：双 MCP 归一，知识域只剩 `agri-knowledge-graph` 一个对外 server，RAG 侧转为纯进程内模块；M4-3：API 多 Key + Scope 鉴权已落地，遗留见「安全 / 鉴权」末条；M4-2：传感器读数源已可插拔，默认 mock 与改造前字节一致；检测三层仍只读模拟器，见「可靠性 / 诊断」末条）。上一版补 L2 三 seed × 三配置真实 LLM Judge 读数与 C1 的负面结论；入口 `load_env()` 缺口已修；复核 `tool_router` 时发现评测结果随模拟传感器时段项漂移，见「评测口径」末条。
 > 上一版：2026-11-27（Docker 实测与冷启动守卫、无 git 归档降级、`tool_router` 过度派发收敛；更正"测试与环境"条目并补充评测/消融缺口与 NO_PROXY 环境陷阱）。
 
 ## 测试与环境
@@ -10,7 +10,7 @@
   `WinError 5`）与 `npm --prefix web run test`（esbuild `spawn EPERM`）必然失败，属权限限制而非
   业务断言失败，需用 `danger-full-access` 执行；`python -m ruff check` 与
   `npm --prefix web run typecheck` 在受限模式下即可通过。2026-11-27 非受限实测：
-  **519 passed / 2 skipped / exit 0**（`tests/` 共 44 个测试文件；2 个 skip 为
+  **602 passed / 2 skipped / exit 0**（`tests/` 共 47 个测试文件；2 个 skip 为
   `test_phase4_harness_runtime.py`、`test_phase4_reliability.py` 的模块级 skip）。
   测试数字与门禁命令的唯一事实源是 `docs/context/TEST_BASELINE.md`（含容器配方与依赖口径）。
   原记录"ACL shim 下 340 passed / 3 failed，`tests/test_experiments.py` 调 git"已证伪：
@@ -19,7 +19,7 @@
   全量为 **338 passed / 2 skipped / 99 errors**，99 个 error 全部是
   `OSError: could not create numbered dir ... after 10 tries`（`tmp_path` 创建失败），断言失败数为 0；
   `danger-full-access` 下同样复现，根因未进一步定位。同处观察到继承的 `Everyone:(CI)(DENY)(DC)` ACE，
-  其下新建子目录无法删除。该数字低于上文 519 passed，引用时按“环境受限”标注（当前会话实测该问题已不复现）。
+  其下新建子目录无法删除。该数字低于上文 602 passed，引用时按“环境受限”标注（当前会话实测该问题已不复现）。
 - **`NO_PROXY` 含 `[::1]` 会让 Qdrant 客户端构造失败**：本机代理工具同时注入大小写两份
   `NO_PROXY`/`no_proxy` 且含带方括号的 `[::1]`；`httpx 0.28.1` 会把它展开成 `all://*[::1]`，
   在 `QdrantClient(...)` 构造期抛 `httpx.InvalidURL: Invalid port: ':1]'`，RAG 恒定降级到 memory。
@@ -44,7 +44,7 @@
   （`available=True`，严格断言一字未改），无 `git` 时写 `short/full/branch="unknown"` 与 `error="git unavailable"`，
   `REPORT.md` 的 Git 行带上该标记；新增无 `git` 单测（monkeypatch `subprocess.run` 抛 `FileNotFoundError`）。
   同时把 `acis/evaluation/experiments/figures.py` 的 matplotlib 改为函数内延迟导入，缺该可选依赖时包仍可导入。
-  容器内实测：`pytest` 全量 **519 passed / 2 skipped / 0 failed**。
+  容器内实测：`pytest` 全量 **602 passed / 2 skipped / 0 failed**。
 
 ## 评测与指标
 
@@ -148,13 +148,18 @@
   **可选、默认不安装**，需要真实 L3 预测时手工 `pip install chronos-forecasting torch`。
 - **`data/README.md`（旧 A15）**：`data/` 被 `.gitignore` 整体忽略，写入其中的 README 对任何人不可见；
   布局说明改落在 `docs/context/DATA_LAYOUT.md`（含各路径生产者、空库检查入口、禁止入库提醒）。
-- **[部分解决 2026-11-27] 双 MCP server 并存（旧 B4/B5）**：`acis/knowledge/kg/mcp_server.py`
-  （`agri-knowledge-graph`，9 工具）与 `acis/knowledge/rag/knowledge_base.py`（`agri-knowledge`，5 工具）
-  仍并存，且都有同名工具 `search_disease` 与同名资源 `knowledge://diseases`。本轮只锁契约、不动实现：
-  新增 `docs/context/MCP_CONTRACT.md` 声明 KG 版为**唯一对外入口**（RAG 版降为进程内/实验性），
-  并新增 `tests/test_mcp_server_contract.py`（8 例：两个 server 名称、工具集合精确相等、共享资源存在、
-  `search_disease` 参数签名一致、KG 回退 `_fallback_search_disease` 可用、契约文档与代码不漂移）。
-  遗留：合并成单一 server 属跨模块重构，推迟到 M4；工具返回值仍无 JSON Schema 级契约。
+- **[已解决 2026-11-28] 双 MCP server 并存（旧 B4/B5）**：M4-4 已把知识域收敛成单一入口。
+  `acis/knowledge/rag/knowledge_base.py` 移除 `FastMCP("agri-knowledge")`、5 个 `@mcp.tool`、
+  `@mcp.resource("knowledge://diseases")` 与 `mcp.run()`，转为纯进程内模块（5 个能力 +
+  `list_all_diseases()` 全部保留，`retriever.py`、专家 Agent 的调用点零改动）；
+  `acis/knowledge/kg/mcp_server.py`（`agri-knowledge-graph`，9 工具 + 单一 `knowledge://diseases`）是
+  知识域唯一对外 MCP 入口。旧入口 `python -m acis.knowledge.rag.knowledge_base` 只打印弃用提示并以
+  退出码 2 结束（不会静默启动第二个 server），读取 `knowledge_base.mcp` 抛 `AttributeError` 指向 KG。
+  契约与去向对照见 `docs/context/MCP_CONTRACT.md`，`tests/test_mcp_server_contract.py` 14 例锁定
+  「知识域唯一 server / 全仓 `FastMCP(...)` 清单 / 无 `mcp` 属性 / 弃用入口 rc=2 / KG 9 工具与单一资源 /
+  `_fallback_search_disease` / RAG 五能力回归」。
+  遗留：工具返回值仍无 JSON Schema 级契约；`vision-perception`（`acis/agents/vision.py`）是独立的感知域
+  server，未纳入知识域契约。
 - **[部分解决 2026-11-28] API 鉴权只到 scope 级**：`acis/api/auth.py` + `acis/api/app.py` 已支持多 Key +
   `diagnose:read`/`diagnose:write`/`tools:execute`/`admin` 与 401/403 标准拒绝，但仍有四个缺口：
   （1）多 Key 模式下 `POST /session` 直接 503 —— 浏览器前端只有单 Key 模式（或前置认证代理）能正常工作；

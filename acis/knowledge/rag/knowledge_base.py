@@ -1,10 +1,12 @@
-"""
-农业知识库 MCP Server — 作物病虫害诊断与农事知识
+"""农业知识库（进程内模块）— 作物病虫害诊断与农事知识。
+
+本模块**不再对外暴露 FastMCP server**：知识域的 MCP 入口只有
+``acis/knowledge/kg/mcp_server.py``（``agri-knowledge-graph``），这里保留
+检索与知识库函数供 ``acis/knowledge/rag/retriever.py``、专家 Agent 与单测进程内调用。
+契约见 ``docs/context/MCP_CONTRACT.md``。
 """
 
-from mcp.server.fastmcp import FastMCP
-
-mcp = FastMCP("agri-knowledge")
+import sys
 
 # ============================================================
 # 作物名称映射：英文 → 中文
@@ -431,7 +433,6 @@ _DISEASE_KEYWORDS = {
 # MCP Tools
 # ============================================================
 
-@mcp.tool()
 def search_disease(symptoms: str, crop: str = "") -> list[dict]:
     """根据症状描述搜索可能的病害。
 
@@ -483,7 +484,6 @@ def search_disease(symptoms: str, crop: str = "") -> list[dict]:
     return results[:5]
 
 
-@mcp.tool()
 def get_disease_info(disease_id: str) -> dict:
     """获取特定病害的详细信息。
 
@@ -496,7 +496,6 @@ def get_disease_info(disease_id: str) -> dict:
     return disease
 
 
-@mcp.tool()
 def get_farming_guide(crop: str) -> dict:
     """获取作物种植管理指南。
 
@@ -515,7 +514,6 @@ def get_farming_guide(crop: str) -> dict:
     return guide
 
 
-@mcp.tool()
 def get_optimal_conditions(crop: str, growth_stage: str = "") -> dict:
     """获取作物在特定生长阶段的最佳环境条件。
 
@@ -544,7 +542,6 @@ def get_optimal_conditions(crop: str, growth_stage: str = "") -> dict:
     return result
 
 
-@mcp.tool()
 def diagnose_and_advise(
     crop: str,
     symptoms: str,
@@ -599,10 +596,9 @@ def diagnose_and_advise(
 
 
 # ============================================================
-# MCP Resources
+# 病害概览（进程内辅助函数，不再是 MCP resource）
 # ============================================================
 
-@mcp.resource("knowledge://diseases")
 def list_all_diseases() -> str:
     """所有已收录病害的概览"""
     lines = ["=== 农业病害知识库概览 ===\n"]
@@ -614,5 +610,18 @@ def list_all_diseases() -> str:
     return "\n".join(lines)
 
 
+def __getattr__(name: str) -> object:
+    if name == "mcp":
+        raise AttributeError(
+            "acis.knowledge.rag.knowledge_base 不再提供 FastMCP server；唯一对外 MCP 入口是 "
+            "acis.knowledge.kg.mcp_server（agri-knowledge-graph）。"
+        )
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 if __name__ == "__main__":
-    mcp.run()
+    sys.stderr.write(
+        "acis.knowledge.rag.knowledge_base 已不再是 MCP server；"
+        "请改用 python -m acis.knowledge.kg.mcp_server（agri-knowledge-graph）。\n"
+    )
+    raise SystemExit(2)

@@ -1,7 +1,7 @@
 # ACIS Evidence Ledger
 
 > 证据台账：只登记有来源、可复核的事实/观察与明确标注的假设；未经验证的声称不入账。
-> 更新：2026-11-28（新增 M4-3 API 多 Key + Scope 鉴权证据 E040 与 M4-2 `SensorProvider` 证据 E039；M4-1 `ToolExecutor` 证据 E037，以及 `tool_router` 读数随模拟时段项漂移的复核证据 E038；上一版补 L2 三 seed × 三配置真实 LLM Judge 稳态表与两个评测脚本入口 `load_env()` 修复，E033–E036）。
+> 更新：2026-11-28（新增 M4-4 双 MCP 归一证据 E041、M4-3 API 多 Key + Scope 鉴权证据 E040 与 M4-2 `SensorProvider` 证据 E039；M4-1 `ToolExecutor` 证据 E037，以及 `tool_router` 读数随模拟时段项漂移的复核证据 E038；上一版补 L2 三 seed × 三配置真实 LLM Judge 稳态表与两个评测脚本入口 `load_env()` 修复，E033–E036）。
 > 上一版：2026-11-27（rules-only 18 例路由基线与同口径重跑、L2 三 seed（rules-only）稳态表、容器/宿主 519 passed 与工程化门禁证据 E021–E032）。
 > 更早：2026-10-24（补充 Phase 6 基线与指标口径；历史材料移出公开树后仅保留摘要）。
 > 口径提醒：历史报告中的 `accuracy` 在部分报告里指 **factor coverage**，不是诊断准确率；
@@ -68,7 +68,9 @@
   需要复核时从仓库外本地归档恢复，不把候选知识当作已验证知识。
 - 历史报告中的 `accuracy` 一律先确认口径；无法确认的不用作“诊断准确率”证据。
 
-## 如何复核（E021–E040）
+| E041 | M4-4 双 MCP 归一：`acis/knowledge/rag/knowledge_base.py` 移除 `FastMCP("agri-knowledge")`、5 个 `@mcp.tool`、`@mcp.resource("knowledge://diseases")` 与 `mcp.run()`，转为纯进程内模块（`search_disease`/`get_disease_info`/`get_farming_guide`/`get_optimal_conditions`/`diagnose_and_advise`/`list_all_diseases` 全部保留，`retriever.py` 与专家 Agent 调用点零改动）；`acis/knowledge/kg/mcp_server.py`（`agri-knowledge-graph`，9 工具 + 单一 `knowledge://diseases`）为知识域唯一 MCP 入口；全仓 `FastMCP(...)` 只剩 `agri-knowledge-graph` 与独立感知域 `vision-perception`；旧入口 `python -m acis.knowledge.rag.knowledge_base` 打印弃用提示并以 rc=2 退出，读取 `knowledge_base.mcp` 抛 `AttributeError` 指向 KG | Fact | `acis/knowledge/rag/knowledge_base.py:1-7`（模块 docstring）、`acis/knowledge/rag/knowledge_base.py:613-627`（`__getattr__` 613-620 + 弃用入口 622-627）；`docs/context/MCP_CONTRACT.md` §1–§5；`tests/test_mcp_server_contract.py`（14 例） | Confirmed（宿主与容器均 602 passed / 2 skipped / 0 failed；`ruff` 全绿） |
+
+## 如何复核（E021–E041）
 
 全部命令在仓库根执行（Windows + git bash；Python 用项目 `.venv`，读 JSON 一律 `encoding='utf-8'`）。
 
@@ -111,6 +113,7 @@ python scripts/generate_stability_report.py \
 .venv/Scripts/python.exe -m pytest tests/test_tool_executor.py -q      # E037（执行器默认未挂载）
 .venv/Scripts/python.exe -m pytest tests/test_sensor_provider.py -q     # E039（默认 mock 与旧输出一致）
 .venv/Scripts/python.exe -m pytest tests/test_api_auth.py -q           # E040（401/403/200 与向后兼容）
+.venv/Scripts/python.exe -m pytest tests/test_mcp_server_contract.py -q # E041（知识域唯一 MCP 入口 + RAG 进程内回归）
 ```
 
 复算 E021–E023 的四个指标（排除 `__aggregate__` 汇总行后取 18 行均值）：
