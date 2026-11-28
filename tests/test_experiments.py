@@ -347,7 +347,14 @@ runs:
     assert (exp_dir / "REPORT.md").exists()
     manifest = json.loads((exp_dir / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["experiment"] == "test_exp"
-    assert manifest["git"]["short"]
+    assert {"short", "full", "branch", "available"} <= set(manifest["git"])
+    if manifest["git"]["available"]:
+        # git present: unchanged, exactly as strict as before.
+        assert manifest["git"]["short"]
+    else:
+        # no git binary (lean image): an explicit marker, never a blank field.
+        assert manifest["git"]["short"] == exp_manager.GIT_UNAVAILABLE
+        assert manifest["git"]["error"] == exp_manager.GIT_UNAVAILABLE_REASON
     assert manifest["python"]
     assert len(manifest["runs"]) == 2
     assert manifest["runs"][0]["name"] == "all_on"
@@ -357,6 +364,68 @@ runs:
     assert "Capability Summary" in report
     assert "information_gathering" in report
     assert len(adapter.calls) == 2
+
+
+def test_manager_run_without_git_binary_marks_manifest(tmp_path, monkeypatch):
+    """A missing git binary degrades to an explicit marker, not to blank fields."""
+    from acis.evaluation.experiments import archive
+
+    def _missing_binary(*_args, **_kwargs):
+        raise FileNotFoundError(2, "No such file or directory", "git")
+
+    monkeypatch.setattr(archive.subprocess, "run", _missing_binary)
+    path = _write_definition(
+        tmp_path,
+        """name: no_git_exp
+description: An experiment archived without git.
+dataset: evals.fixtures
+output_root: {root}
+runs:
+  - name: all_on
+    max_cases: 2
+  - name: no_memory
+    memory: false
+    max_cases: 2
+""",
+    )
+    adapter = _FakeAdapter()
+    exp_dir = exp_manager.run(path, adapter=adapter)
+
+    manifest = json.loads((exp_dir / "manifest.json").read_text(encoding="utf-8"))
+    git = manifest["git"]
+    assert git["available"] is False
+    assert git["short"] == exp_manager.GIT_UNAVAILABLE == "unknown"
+    assert git["full"] == "unknown"
+    assert git["branch"] == "unknown"
+    assert git["error"] == "git unavailable"
+    # the rest of the bundle must still be complete and usable
+    assert manifest["runs"][0]["name"] == "all_on"
+    assert manifest["dataset_sha256"]
+    assert (exp_dir / "manifest.json").exists()
+    assert (exp_dir / "REPORT.md").exists()
+    assert "git unavailable" in (exp_dir / "REPORT.md").read_text(encoding="utf-8")
+    assert len(adapter.calls) == 2
+
+
+def test_mark_git_availability_keeps_captured_values():
+    manifest = {"git": {"short": "abc1234", "full": "abc1234def", "branch": "main"}}
+    marked = exp_manager.mark_git_availability(manifest)
+    assert marked["git"] == {
+        "short": "abc1234",
+        "full": "abc1234def",
+        "branch": "main",
+        "available": True,
+    }
+    assert "available" not in manifest["git"]  # input is not mutated
+
+
+def test_mark_git_availability_flags_missing_git_block():
+    marked = exp_manager.mark_git_availability({"experiment": "exp"})
+    assert marked["git"]["available"] is False
+    assert marked["git"]["short"] == "unknown"
+    assert marked["git"]["full"] == "unknown"
+    assert marked["git"]["branch"] == "unknown"
+    assert marked["git"]["error"] == "git unavailable"
 
 
 def test_manager_run_ablation_arm(tmp_path):

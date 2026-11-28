@@ -66,6 +66,32 @@ def _safe_name(name: str) -> str:
     return "".join(c if c.isalnum() or c in "-_" else "_" for c in name)
 
 
+GIT_UNAVAILABLE = "unknown"
+GIT_UNAVAILABLE_REASON = "git unavailable"
+
+
+def mark_git_availability(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Record whether git metadata could be captured, normalizing blank fields.
+
+    archive.capture_git_info returns empty strings when the git binary is missing
+    (lean container images), which would archive blank commit fields that read
+    like a corrupt manifest. Instead the block is marked explicitly unavailable
+    and its fields carry the "unknown" marker; a manifest captured with git
+    present keeps its exact values. The input manifest is not mutated.
+    """
+    git = dict(manifest.get("git") or {})
+    available = bool(git.get("short"))
+    git["available"] = available
+    if not available:
+        git["error"] = GIT_UNAVAILABLE_REASON
+        for key in ("short", "full", "branch"):
+            if not git.get(key):
+                git[key] = GIT_UNAVAILABLE
+    updated = dict(manifest)
+    updated["git"] = git
+    return updated
+
+
 def _experiment_dir(definition: ExperimentDefinition, output_root: str) -> Path:
     return Path(output_root) / f"{_safe_name(definition.name)}__{_utc_stamp()}"
 
@@ -192,7 +218,10 @@ def write_report(
     lines.append(f"- Description: {definition.description or '-'}")
     lines.append(f"- Dataset: {definition.dataset}")
     lines.append(f"- Capability eval: {definition.capability_eval}")
-    lines.append(f"- Git: {git.get('short') or '-'} ({git.get('branch') or '-'})")
+    git_label = f"{git.get('short') or '-'} ({git.get('branch') or '-'})"
+    if git.get("error"):
+        git_label = f"{git.get('error')} - {git_label}"
+    lines.append(f"- Git: {git_label}")
     lines.append(f"- Python: {manifest.get('python', '-')}")
     lines.append(f"- Platform: {manifest.get('platform', '-')}")
     lines.append(f"- Started: {manifest.get('started_at', '-')}")
@@ -300,6 +329,7 @@ def run(
         ablation=ablation_summary,
     )
     manifest = augment_manifest(manifest, definition.dataset)
+    manifest = mark_git_availability(manifest)
     write_manifest(exp_dir, manifest)
     report_path = write_report(exp_dir, definition, manifest, run_summaries, ablation_summary)
 

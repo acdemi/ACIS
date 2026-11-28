@@ -19,10 +19,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import numpy as np
 
 from acis.evaluation.experiments.analysis import AnalysisResult, load_run_cases
@@ -57,8 +53,19 @@ _FIGURE_NAMES: tuple[str, ...] = (
 )
 
 
+def _pyplot() -> Any:
+    """Import pyplot lazily: figure rendering is optional on lean deployments."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    return plt
+
+
 def _configure_font() -> None:
     """Pick a CJK-capable font when available; never raise."""
+    plt = _pyplot()
     plt.rcParams["font.sans-serif"] = [
         "Microsoft YaHei",
         "SimHei",
@@ -82,6 +89,7 @@ def _run_capability_means(run: Any) -> dict[str, float]:
 
 def _fig_ablation_impact(result: AnalysisResult, out: Path) -> Path:
     """Grouped bar chart of Δ capability per ablated combo (baseline − ablated)."""
+    plt = _pyplot()
     cap_effects: dict[str, dict[str, float]] = {}
     for es in result.effect_sizes:
         if es.field in {"accuracy", "confidence"}:
@@ -111,6 +119,7 @@ def _fig_ablation_impact(result: AnalysisResult, out: Path) -> Path:
 
 def _fig_capability_radar(result: AnalysisResult, out: Path) -> Path:
     """7-axis radar comparing each run's mean capability profile."""
+    plt = _pyplot()
     caps = [c for c in CANONICAL_CAPS if any(c in r.capabilities for r in result.runs)]
     if not caps:
         return _write_empty(out, "能力雷达 Capability Radar\n(no capability scores)")
@@ -172,6 +181,7 @@ def _baseline_cases(experiment_dir: Path, result: AnalysisResult) -> list[dict[s
 
 def _fig_calibration_curve(experiment_dir: Path, result: AnalysisResult, out: Path) -> Path:
     """Binned confidence vs observed accuracy calibration curve."""
+    plt = _pyplot()
     cases = _baseline_cases(experiment_dir, result)
     pairs: list[tuple[float, float]] = []
     for case in cases:
@@ -210,6 +220,7 @@ def _fig_calibration_curve(experiment_dir: Path, result: AnalysisResult, out: Pa
 
 def _fig_comparison_heatmap(result: AnalysisResult, out: Path) -> Path:
     """Runs × capabilities heatmap of mean capability scores."""
+    plt = _pyplot()
     caps = [c for c in CANONICAL_CAPS if any(c in r.capabilities for r in result.runs)]
     if not caps or not result.runs:
         return _write_empty(out, "实验对比热力图 Comparison Heatmap\n(no capability scores)")
@@ -235,6 +246,7 @@ def _fig_comparison_heatmap(result: AnalysisResult, out: Path) -> Path:
 
 def _write_empty(out: Path, message: str) -> Path:
     """Write a placeholder PNG when there is no data for a figure."""
+    plt = _pyplot()
     fig, ax = plt.subplots(figsize=(6, 4))
     ax.axis("off")
     ax.text(0.5, 0.5, message, ha="center", va="center", fontsize=11)
