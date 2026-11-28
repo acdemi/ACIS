@@ -262,12 +262,17 @@ def test_api_key_protects_diagnosis_and_audit_routes(monkeypatch, isolated_datab
     import acis.api.app as gateway_module
 
     monkeypatch.delenv("ACIS_API_KEY", raising=False)
+    monkeypatch.delenv("ACIS_API_KEYS", raising=False)
+    monkeypatch.delenv("ACIS_REQUIRE_AUTH", raising=False)
     client = TestClient(gateway_module.app)
-    assert client.get("/health").status_code == 503
+    # /health is a public readiness probe and must stay reachable without a key.
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json()["auth_configured"] is False
     assert client.post("/diagnose", json={"query": MAIZE_QUERY}).status_code == 503
 
     monkeypatch.setenv("ACIS_API_KEY", "short")
-    assert client.get("/health").status_code == 503
+    assert client.get("/health").status_code == 200
     assert client.post(
         "/diagnose",
         json={"query": MAIZE_QUERY},

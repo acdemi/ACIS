@@ -1,7 +1,7 @@
 # Known Technical Debt
 
 > 仅登记当前项目仍存在、且会影响复现/结论可信度的问题；历史 Sprint 细节已移出公开树。
-> 更新：2026-11-28（补 L2 三 seed × 三配置真实 LLM Judge 读数与 C1 的负面结论；入口 `load_env()` 缺口已修；复核 `tool_router` 时发现评测结果随模拟传感器时段项漂移，见「评测口径」末条）。
+> 更新：2026-11-28（M4-3：API 多 Key + Scope 鉴权已落地，遗留见「安全 / 鉴权」末条；M4-2：传感器读数源已可插拔，默认 mock 与改造前字节一致；检测三层仍只读模拟器，见「可靠性 / 诊断」末条）。上一版补 L2 三 seed × 三配置真实 LLM Judge 读数与 C1 的负面结论；入口 `load_env()` 缺口已修；复核 `tool_router` 时发现评测结果随模拟传感器时段项漂移，见「评测口径」末条。
 > 上一版：2026-11-27（Docker 实测与冷启动守卫、无 git 归档降级、`tool_router` 过度派发收敛；更正"测试与环境"条目并补充评测/消融缺口与 NO_PROXY 环境陷阱）。
 
 ## 测试与环境
@@ -116,6 +116,13 @@
   故障注入只验证了部分路径。
 - **视觉/传感器为模拟或 mock**：真实视觉模型效果未验证；传感器与天气不是真实数据，
   不能用于生产或田间结论。
+- **[部分解决 2026-11-28] 传感器读数源已可插拔，异常检测三层仍只读模拟器**：
+  `acis/perception/sensors/provider.py` 提供 `SensorProvider` / `MockSensorProvider` /
+  `HttpSensorProvider` 与 `get_sensor_provider()`，`SensorAgent` 的 `evidence.reading` 已改由 Provider
+  产出（默认 `mock` 与改造前完全一致：`evidence` 仍是 `{"reading", "anomaly"}` 两个键）。
+  但 `check_anomaly()` / `_hist()`（L1/L2/L3 三层检测与历史窗口）仍直接调用 `sensor_anomaly._gen`，
+  因此 `ACIS_SENSOR_PROVIDER=http` 时 `evidence.reading` 与 `evidence.anomaly.current_readings` 可能来自
+  两个数据源。收口需给检测层加历史窗口接口（`read_history(gh, hours)`），并重标定 L1 区间阈值。
 
 ## 代码风格 / 类型
 
@@ -148,3 +155,9 @@
   并新增 `tests/test_mcp_server_contract.py`（8 例：两个 server 名称、工具集合精确相等、共享资源存在、
   `search_disease` 参数签名一致、KG 回退 `_fallback_search_disease` 可用、契约文档与代码不漂移）。
   遗留：合并成单一 server 属跨模块重构，推迟到 M4；工具返回值仍无 JSON Schema 级契约。
+- **[部分解决 2026-11-28] API 鉴权只到 scope 级**：`acis/api/auth.py` + `acis/api/app.py` 已支持多 Key +
+  `diagnose:read`/`diagnose:write`/`tools:execute`/`admin` 与 401/403 标准拒绝，但仍有四个缺口：
+  （1）多 Key 模式下 `POST /session` 直接 503 —— 浏览器前端只有单 Key 模式（或前置认证代理）能正常工作；
+  （2）`tools:execute` scope 已定义但没有任何 HTTP 路由暴露 `ToolExecutor`（M4-1 执行层仍只在进程内可选启用）；
+  （3）Key 只存在于环境变量，没有轮换/吊销/过期与审计存储；
+  （4）没有按 Key 的限流与失败计数。以上均属产品化缺口，不影响当前 401/403 语义与单 Key 兼容性。

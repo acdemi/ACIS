@@ -1,13 +1,8 @@
 """FastAPI gateway for the agriculture Agent orchestrator."""
 from __future__ import annotations
 
-import base64
-import hashlib
-import hmac
 import logging
 import os
-import secrets
-import time
 import warnings
 from contextlib import asynccontextmanager
 from io import BytesIO
@@ -15,7 +10,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi import Path as APIPath
 from fastapi.responses import JSONResponse
 from PIL import Image
@@ -23,6 +18,23 @@ from pydantic import BaseModel, Field
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
+from acis.api.auth import (
+    ACTIVE_SCOPES,
+    MIN_API_KEY_LENGTH,
+    MODE_KEYS,
+    MODE_UNCONFIGURED,
+    SESSION_COOKIE,
+    SESSION_TTL_SECONDS,
+    Scope,
+    api_key_is_usable,
+    api_key_matches,
+    authenticate_identity,
+    issue_session_token,
+    load_auth_policy,
+    require_scope,
+    session_signature,
+    session_token_valid,
+)
 from acis.config import load_env, upload_dir, web_dist_dir
 from acis.core.orchestrator import AgentOrchestrator, _decision_payload
 from acis.utils.judge_runtime import resolve_judge_config
@@ -58,51 +70,13 @@ ALLOWED_IMAGE_MIME_TYPES = {
     "image/png": ".png",
     "image/bmp": ".bmp",
 }
-MIN_API_KEY_LENGTH = 32
-SESSION_COOKIE = "acis_session"
-SESSION_TTL_SECONDS = 12 * 60 * 60
-
-
-def _api_key_is_valid(value: str) -> bool:
-    try:
-        return len(value.encode("ascii")) >= MIN_API_KEY_LENGTH
-    except UnicodeEncodeError:
-        return False
-
-
-def _api_key_matches(provided: str, expected: str) -> bool:
-    try:
-        provided_bytes = provided.encode("ascii")
-        expected_bytes = expected.encode("ascii")
-    except UnicodeEncodeError:
-        return False
-    return hmac.compare_digest(provided_bytes, expected_bytes)
-
-
-def _session_signature(payload: str, key: str) -> str:
-    return hmac.new(key.encode("ascii"), payload.encode("ascii"), hashlib.sha256).hexdigest()
-
-
-def _issue_session_token(expected: str) -> str:
-    """Issue a stateless, signed, expiring local-session token."""
-    expires_at = int(time.time()) + SESSION_TTL_SECONDS
-    payload = f"{expires_at}.{secrets.token_urlsafe(12)}"
-    signature = _session_signature(payload, expected)
-    return base64.urlsafe_b64encode(f"{payload}.{signature}".encode("ascii")).decode("ascii")
-
-
-def _session_token_valid(token: str, expected: str) -> bool:
-    if not token:
-        return False
-    try:
-        decoded = base64.urlsafe_b64decode(token.encode("ascii")).decode("ascii")
-        payload, signature = decoded.rsplit(".", 1)
-        expires_at = int(payload.split(".", 1)[0])
-    except (ValueError, UnicodeDecodeError):
-        return False
-    if expires_at < int(time.time()):
-        return False
-    return hmac.compare_digest(signature, _session_signature(payload, expected))
+# Credential primitives live in acis.api.auth; these aliases keep the historical
+# private names importable (see tests/test_delivery_contract.py).
+_api_key_is_valid = api_key_is_usable
+_api_key_matches = api_key_matches
+_session_signature = session_signature
+_issue_session_token = issue_session_token
+_session_token_valid = session_token_valid
 
 
 def _same_origin_request(request: Request) -> bool:
@@ -124,6 +98,11 @@ class DiagnoseRequest(BaseModel):
 async def require_api_key(
     request: Request, call_next: RequestResponseEndpoint
 ) -> Response:
+    """Reject unauthenticated callers before routing.
+
+    Identity only: per-route `require_scope(...)` dependencies decide the 403s.
+    `/health`, `/session` and the static frontend stay reachable without a key.
+    """
     path = request.url.path
     public_frontend = (
         path == "/"
@@ -131,19 +110,14 @@ async def require_api_key(
         or path == "/favicon.ico"
         or path == "/site.webmanifest"
     )
-    if path not in {"/health", "/session"} and not public_frontend:
-        expected = os.environ.get("ACIS_API_KEY", "").strip()
-        if not _api_key_is_valid(expected):
-            return JSONResponse(
-                status_code=503,
-                content={"detail": "ACIS_API_KEY must contain at least 32 characters"},
-            )
-        provided = request.headers.get("X-API-Key", "")
-        session = request.cookies.get(SESSION_COOKIE, "")
-        if not _api_key_matches(provided, expected) and not _session_token_valid(
-            session, expected
-        ):
-            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+    if path in {"/health", "/session"} or public_frontend:
+        return await call_next(request)
+    try:
+        authenticate_identity(request)
+    except HTTPException as exc:
+        return JSONResponse(
+            status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers
+        )
     return await call_next(request)
 
 
@@ -155,6 +129,12 @@ def create_session(request: Request) -> Response:
     receive an HttpOnly, SameSite=Strict, signed cookie instead; programmatic
     clients can keep using ``X-API-Key``.
     """
+    policy = load_auth_policy()
+    if policy.mode == MODE_KEYS:
+        raise HTTPException(
+            status_code=503,
+            detail="session cookies are only available in single-key mode; send X-API-Key",
+        )
     expected = os.environ.get("ACIS_API_KEY", "").strip()
     if not _api_key_is_valid(expected):
         raise HTTPException(
@@ -243,7 +223,7 @@ def _validate_image_content(image_bytes: bytes, expected_format: str) -> None:
         raise HTTPException(status_code=422, detail="image content is invalid") from None
 
 
-@app.post("/images")
+@app.post("/images", dependencies=[Depends(require_scope(Scope.DIAGNOSE_WRITE))])
 async def upload_image(request: Request) -> dict[str, object]:
     content_type = request.headers.get("content-type", "").split(";", 1)[0].lower()
     suffix = ALLOWED_IMAGE_MIME_TYPES.get(content_type)
@@ -293,16 +273,18 @@ async def upload_image(request: Request) -> dict[str, object]:
 
 @app.get("/health")
 def health() -> dict[str, object]:
-    """Report readiness and whether the optional LLM Judge is configured."""
-    if not _api_key_is_valid(os.environ.get("ACIS_API_KEY", "").strip()):
-        raise HTTPException(
-            status_code=503,
-            detail="ACIS_API_KEY must contain at least 32 characters",
-        )
-    return {"status": "ok", "judge_configured": resolve_judge_config().configured}
+    """Public readiness probe: always 200, never exposes key material."""
+    policy = load_auth_policy()
+    return {
+        "status": "ok",
+        "judge_configured": resolve_judge_config().configured,
+        "auth_mode": policy.mode,
+        "auth_configured": policy.mode != MODE_UNCONFIGURED,
+        "active_scopes": sorted(ACTIVE_SCOPES),
+    }
 
 
-@app.post("/diagnose")
+@app.post("/diagnose", dependencies=[Depends(require_scope(Scope.DIAGNOSE_WRITE))])
 def diagnose(request: DiagnoseRequest) -> dict:
     image_path = _validate_image_path(request.image_path)
     try:
@@ -322,13 +304,13 @@ def diagnose(request: DiagnoseRequest) -> dict:
         ) from None
 
 
-@app.get("/decisions")
+@app.get("/decisions", dependencies=[Depends(require_scope(Scope.DIAGNOSE_READ))])
 def list_decisions(limit: int = Query(default=50, ge=1, le=200)) -> list[dict]:
     from acis.knowledge.storage.repository import list_decisions as _list
     return _list(limit)
 
 
-@app.get("/decisions/{decision_id}")
+@app.get("/decisions/{decision_id}", dependencies=[Depends(require_scope(Scope.DIAGNOSE_READ))])
 def get_decision(decision_id: int = APIPath(ge=1)) -> dict:
     from acis.knowledge.storage.repository import get_decision as _get
     d = _get(decision_id)
@@ -341,7 +323,10 @@ class FeedbackRequest(BaseModel):
     note: str = Field(default="", max_length=2000)
 
 
-@app.post("/decisions/{decision_id}/feedback")
+@app.post(
+    "/decisions/{decision_id}/feedback",
+    dependencies=[Depends(require_scope(Scope.DIAGNOSE_WRITE))],
+)
 def set_feedback(
     decision_id: int = APIPath(ge=1), request: FeedbackRequest = ...
 ) -> dict:
@@ -358,7 +343,10 @@ class OutcomeRequest(BaseModel):
     note: str = Field(default="", max_length=2000)
 
 
-@app.post("/decisions/{decision_id}/outcome")
+@app.post(
+    "/decisions/{decision_id}/outcome",
+    dependencies=[Depends(require_scope(Scope.DIAGNOSE_WRITE))],
+)
 def set_outcome(
     decision_id: int = APIPath(ge=1), request: OutcomeRequest = ...
 ) -> dict:

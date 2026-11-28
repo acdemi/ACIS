@@ -129,6 +129,7 @@ python -m acis --rules-only --seed 7 "温室A番茄叶片出现黄斑，叶背�
 - `--trace-out logs/trace.json`：导出 10 阶段 Trace；`--json` 输出结构化结果；
 - TUI：`python -m acis tui`（9 个场景，含 3 个固定案例）；
 - API：`uvicorn acis.api.app:app --port 8000`，先设置 `ACIS_API_KEY`；`GET /health` 为公开健康检查，Web 通过 `POST /session` 自动获得本地会话 Cookie，脚本/外部客户端继续使用 `X-API-Key`；
+- 多 Key + Scope（M4-3）：设置 `ACIS_API_KEYS`（JSON：Key → `{"name", "scopes"}`）后启用严格鉴权——缺失/错误 Key → 401，Key 有效但缺少 Scope → 403 并写明缺少的 scope；`admin`/`*` 通配全部，`/health` 始终公开，未配置多 Key 时保持旧的单 Key 行为；见 `acis/api/auth.py` 与 `.env.example`；
 - LLM Judge/Critic：设置 `AGRI_AI_JUDGE_*`（或 `DEEPSEEK_API_KEY` 等兼容变量），
   无 key/网络失败自动回退规则，并在 `judge_runtime.fallback_reason_code` 记录原因。
 

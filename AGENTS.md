@@ -15,6 +15,7 @@ LangGraph 失败/不可用时回退 `AgentOrchestrator.run_rules`）。评测链
 | `acis/core/` | `types.py`（`AgentOutput`/`RequestContext`/`DebateResult`/`DecisionOutput`）、`orchestrator.py`（`AgentOrchestrator`）、`workflow.py`、`decision.py` |
 | `acis/agents/` | 感知/记忆/专家/裁决 Agent；`judge_agent.py` 是最大、最敏感的文件 |
 | `acis/reasoning/` | `debate/`（`engine.py`、`critic.py`）、`planner/`、`tool_router/`、`rule_engine/` |
+| `acis/perception/` | 感知层数据源适配：`sensors/provider.py`（默认 `mock`；`ACIS_SENSOR_PROVIDER=mock|http` + `ACIS_SENSOR_HTTP_URL`/`ACIS_SENSOR_HTTP_TIMEOUT`，HTTP 失败自动回退 mock 并记 `fallback_reason_code`） |
 | `acis/knowledge/` | `rag/`、`kg/`（`adapter.py`）、`storage/`（SQLite） |
 | `acis/observability/trace/` | `types.py`（`Trace`/`TraceEvent`）、`collector.py`、`exporter.py` |
 | `acis/evaluation/benchmarks/` | 数据集 + 能力契约（`capabilities.py`、`metadata.py`、`schema.py`、`loader.py`、`taxonomy.py`、`capability_matrix.py`） |
@@ -59,8 +60,8 @@ LangGraph 失败/不可用时回退 `AgentOrchestrator.run_rules`）。评测链
 **沙箱权限口径（本机）**：受限沙箱下 `python -m pytest`（`tmp_path` 建目录报 `WinError 5`）与
 `npm --prefix web run test`（esbuild `spawn EPERM`）**必然失败**，属权限限制而非业务回归，需用
 `danger-full-access` 执行；`python -m ruff check` 与 `npm --prefix web run typecheck` 在受限模式下
-即可通过。当前基线：`tests/` 36 个文件，全量 **433 passed / 2 skipped / exit 0**（2 个 skip 为仓库外
-Phase 4 harness 缺失）。
+即可通过。当前基线以 `docs/context/TEST_BASELINE.md` 为准（`tests/` 47 个文件，全量
+**596 passed / 2 skipped / exit 0**；2 个 skip 为仓库外 Phase 4 harness 缺失）。
 
 **`NO_PROXY` 陷阱**：若代理工具注入了含 `[::1]` 的 `NO_PROXY`/`no_proxy`（大小写两份），
 `httpx 0.28.1` 会在 `QdrantClient(...)` 构造期抛 `httpx.InvalidURL: Invalid port: ':1]'`，
