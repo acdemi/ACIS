@@ -22,6 +22,14 @@ from acis.reasoning.planner.types import ExecutionPlan
 
 _VALID_LEVELS = {"low", "medium", "high"}
 
+# Agronomic comfort band for greenhouse readings; anything outside means the
+# reading itself (not the crop) is the evidence gap that needs re-verification.
+_SENSOR_T_MIN = 8.0
+_SENSOR_T_MAX = 35.0
+_SENSOR_RH_MIN = 40.0
+_SENSOR_RH_MAX = 70.0
+_IRRIGATION_KEYWORDS = ("灌溉", "浇水", "浇灌", "漫灌", "滴灌", "排水", "控水")
+
 
 class Planner:
     """Generate an ExecutionPlan from a Judge DecisionOutput without executing tools."""
@@ -70,22 +78,61 @@ class Planner:
         return steps
 
     @staticmethod
-    def _derive_tools(decision: DecisionOutput) -> list[str]:
+    def _sensor_reading(decision: DecisionOutput, key: str) -> float | None:
+        readings = (decision.judge_analysis or {}).get("sensor_readings") or {}
+        value = readings.get(key)
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    @classmethod
+    def _sensor_out_of_band(cls, decision: DecisionOutput) -> bool:
+        """Whether the recorded readings fall outside the agronomic comfort band."""
+        temperature = cls._sensor_reading(decision, "temperature")
+        humidity = cls._sensor_reading(decision, "humidity")
+        if temperature is not None and not _SENSOR_T_MIN <= temperature <= _SENSOR_T_MAX:
+            return True
+        return humidity is not None and not _SENSOR_RH_MIN <= humidity <= _SENSOR_RH_MAX
+
+    @classmethod
+    def _sensor_anomalous(cls, decision: DecisionOutput) -> bool:
+        if cls._sensor_out_of_band(decision):
+            return True
+        sensor = next((t for t in decision.traces if t.agent == "传感器Agent"), None)
+        return bool(sensor and "异常" in sensor.claim)
+
+    @classmethod
+    def _water_management_required(cls, decision: DecisionOutput) -> bool:
+        """Irrigation control owns both watering and drainage/stop-irrigation decisions."""
+        if any(keyword in decision.decision for keyword in _IRRIGATION_KEYWORDS):
+            return True
+        humidity = cls._sensor_reading(decision, "humidity")
+        return humidity is not None and humidity > _SENSOR_RH_MAX
+
+    @classmethod
+    def _derive_tools(cls, decision: DecisionOutput) -> list[str]:
         tools: list[str] = []
-        if decision.need_human_review:
-            tools.append("human_review")
-        if decision.debate.missing_evidence:
+        sensor_anomalous = cls._sensor_anomalous(decision)
+        if sensor_anomalous:
+            tools.append("sensor_verify")
+        # An out-of-band reading makes the environment data itself the gap to close
+        # first; extra image evidence on untrusted readings cannot settle the case.
+        if decision.debate.missing_evidence and not sensor_anomalous:
             tools.append("image_capture")
         pathology = next((t for t in decision.traces if t.agent == "病理Agent"), None)
         if pathology and "病理判断首选" in pathology.claim and "病理证据不足" not in pathology.claim:
             tools.append("spray_workorder")
-        meteorology = next((t for t in decision.traces if t.agent == "气象Agent"), None)
-        if meteorology and "支持灌溉" in meteorology.claim:
+        if cls._water_management_required(decision):
             tools.append("irrigation_control")
-        sensor = next((t for t in decision.traces if t.agent == "传感器Agent"), None)
-        if sensor and "异常" in sensor.claim:
-            tools.append("sensor_verify")
-        return tools
+        # human_review is a fallback, not a companion: priority/steps already carry
+        # the review signal, so dispatching it beside concrete tools only inflates
+        # tool fan-out.
+        if decision.need_human_review and not tools:
+            tools.append("human_review")
+        return list(dict.fromkeys(tools))
 
     @staticmethod
     def _derive_priority(decision: DecisionOutput) -> str:

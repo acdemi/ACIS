@@ -32,6 +32,7 @@ def _decision(
     action_plan=None,
     debate=None,
     traces=None,
+    judge_analysis=None,
 ) -> DecisionOutput:
     return DecisionOutput(
         summary="Orchestrator 已完成 gh-a/tomato 的 diagnose 工作流",
@@ -44,7 +45,8 @@ def _decision(
         judge_mode="rules",
         need_human_review=need_human_review,
         reasoning_trace="KG参照疾病：番茄灰霉病；风险等级=medium",
-        judge_analysis={"kg": {"diseases": ["番茄灰霉病"], "rules": [], "backend": "memory"}},
+        judge_analysis=judge_analysis
+        or {"kg": {"diseases": ["番茄灰霉病"], "rules": [], "backend": "memory"}},
     )
 
 
@@ -81,11 +83,91 @@ def test_irrigation_advice_requires_irrigation_tool():
     assert "irrigation_control" in plan.required_tools
 
 
+def test_meteorology_claim_alone_does_not_dispatch_irrigation():
+    traces = [
+        _trace("病理Agent", "病理判断首选：番茄灰霉病"),
+        _trace("气象Agent", "气象条件支持灌溉"),
+    ]
+    plan = Planner().plan(
+        _decision(
+            decision_text="病理判断首选：番茄灰霉病",
+            traces=traces,
+            judge_analysis={"sensor_readings": {"temperature": 29.0, "humidity": 59.7}},
+        )
+    )
+    assert "spray_workorder" in plan.required_tools
+    assert "irrigation_control" not in plan.required_tools
+
+
+def test_over_wet_reading_requires_irrigation_tool():
+    plan = Planner().plan(
+        _decision(judge_analysis={"sensor_readings": {"temperature": 29.0, "humidity": 74.5}})
+    )
+    assert "irrigation_control" in plan.required_tools
+    assert "spray_workorder" in plan.required_tools
+
+
+def test_out_of_band_reading_requires_sensor_verify():
+    plan = Planner().plan(
+        _decision(judge_analysis={"sensor_readings": {"temperature": 37.0, "humidity": 47.9}})
+    )
+    assert "sensor_verify" in plan.required_tools
+
+
+def test_in_band_reading_does_not_require_sensor_verify():
+    plan = Planner().plan(
+        _decision(judge_analysis={"sensor_readings": {"temperature": 29.0, "humidity": 59.7}})
+    )
+    assert "sensor_verify" not in plan.required_tools
+    assert plan.required_tools == ["spray_workorder"]
+
+
+def test_out_of_band_reading_suppresses_image_capture():
+    plan = Planner().plan(
+        _decision(
+            debate=_debate(missing=["缺少有效图像证据"]),
+            judge_analysis={"sensor_readings": {"temperature": 29.0, "humidity": 30.1}},
+        )
+    )
+    assert "sensor_verify" in plan.required_tools
+    assert "image_capture" not in plan.required_tools
+
+
+def test_in_band_reading_keeps_image_capture_for_missing_evidence():
+    plan = Planner().plan(
+        _decision(
+            debate=_debate(missing=["缺少有效图像证据"]),
+            judge_analysis={"sensor_readings": {"temperature": 29.0, "humidity": 59.7}},
+        )
+    )
+    assert "image_capture" in plan.required_tools
+    assert "sensor_verify" not in plan.required_tools
+
+
+def test_sensor_agent_anomaly_claim_still_requires_sensor_verify():
+    plan = Planner().plan(_decision(traces=[_trace("传感器Agent", "传感器读数异常，疑似故障")]))
+    assert plan.required_tools == ["sensor_verify"]
+
+
 def test_human_review_raises_priority_and_risk():
+    plan = Planner().plan(
+        _decision(
+            decision_text="请人工复核",
+            need_human_review=True,
+            traces=[_trace("栽培Agent", "长势正常")],
+        )
+    )
+    assert plan.priority == "high"
+    assert plan.estimated_risk == "high"
+    assert plan.required_tools == ["human_review"]
+
+
+def test_human_review_not_dispatched_beside_concrete_tools():
     plan = Planner().plan(_decision(need_human_review=True))
     assert plan.priority == "high"
     assert plan.estimated_risk == "high"
-    assert "human_review" in plan.required_tools
+    assert "spray_workorder" in plan.required_tools
+    assert "human_review" not in plan.required_tools
 
 
 def test_low_risk_confident_decision_is_low_priority():
