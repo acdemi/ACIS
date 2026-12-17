@@ -10,14 +10,30 @@ from __future__ import annotations
 import json
 import logging
 import os
-from dataclasses import asdict
 from typing import Any
 
 from acis.core.decision import decision_text as _decision_text
 from acis.core.decision import is_abstention as _is_abstention
-from acis.core.decision import normalize_decision_label as _normalize_label
-from acis.core.types import AgentOutput, DebateResult, DecisionOutput, RequestContext
+from acis.core.facts import FactView
+from acis.core.types import (
+    ActionCode,
+    AgentOutput,
+    DebateResult,
+    DecisionOutput,
+    FactCode,
+    FactSeverity,
+    FactStatus,
+    RequestContext,
+    StructuredFact,
+)
 from acis.knowledge.kg.adapter import load_draft_triples, propose_triple, query_kg
+from acis.reasoning.llm_validator import (
+    CandidateSelectionStatus,
+    ConstrainedJudgeOutput,
+    LLMOutputRejected,
+    human_review_fact_for_validation_error,
+    validate_judge_output,
+)
 from acis.utils.confidence_calibration import (
     DecisionCalibrator,
     combine_decision_score,
@@ -54,7 +70,8 @@ class JudgeResponseFormatError(ValueError):
 JUDGE_FORMAT_RETRY_LIMIT = 1
 FORMAT_REPAIR_HINT = (
     "上一次响应无法解析为合法 JSON 对象（{detail}）。请只输出一个 JSON 对象，"
-    "包含非空字符串字段 final_diagnosis 与 0-1 之间的数字字段 final_confidence。"
+    "字段严格为 status、selected_hypothesis_id、recommended_actions、"
+    "risk_level、supporting_fact_ids、explanation。"
 )
 
 
@@ -209,7 +226,11 @@ class JudgeAgent:
         if pathology is None:
             return decision
         failed = (pathology.execution or {}).get("status") == "failed"
-        insufficient = "病理证据不足" in pathology.claim
+        view = FactView(pathology.facts)
+        insufficient = view.has(
+            FactCode.PATHOLOGY_EVIDENCE_INSUFFICIENT,
+            status=FactStatus.INSUFFICIENT,
+        )
         if not failed and not insufficient:
             return decision
 
@@ -220,6 +241,31 @@ class JudgeAgent:
         )
         decision.confidence = min(decision.confidence, 0.35)
         decision.need_human_review = True
+        decision.facts = JudgeAgent._merge_facts(
+            decision.facts,
+            [
+                StructuredFact(
+                    fact_id=f"judge:{context.greenhouse_id}:{FactCode.PATHOLOGY_EVIDENCE_INSUFFICIENT.value}",
+                    code=FactCode.PATHOLOGY_EVIDENCE_INSUFFICIENT,
+                    source="rules_judge",
+                    subject=context.greenhouse_id,
+                    status=FactStatus.INSUFFICIENT,
+                    severity=FactSeverity.WARNING,
+                    value="pathology_agent_failed" if failed else "insufficient_evidence",
+                    confidence=min(decision.confidence, 0.35),
+                ),
+                StructuredFact(
+                    fact_id=f"judge:{context.greenhouse_id}:{FactCode.HUMAN_REVIEW_REQUIRED.value}",
+                    code=FactCode.HUMAN_REVIEW_REQUIRED,
+                    source="rules_judge",
+                    subject=context.greenhouse_id,
+                    status=FactStatus.CONFIRMED,
+                    severity=FactSeverity.WARNING,
+                    value="pathology_agent_failed" if failed else "insufficient_evidence",
+                    confidence=1.0,
+                ),
+            ],
+        )
         decision.action_plan = [
             "请补充作物品种、生育期、症状开始时间及扩展速度",
             "提供病株与健康株对比，以及叶片正反面的近距离照片",
@@ -260,8 +306,12 @@ class JudgeAgent:
         agent_diagnoses, rule_violations, vetoed = [], [], False
         pathology = next((o for o in outputs if o.agent == "病理Agent"), None)
         if pathology:
-            claim = pathology.claim
-            matched = next((d for d in kg_diseases if d in claim), None)
+            fact = FactView(pathology.facts).first(
+                FactCode.PATHOLOGY_PRIMARY_DIAGNOSIS,
+                status=FactStatus.CONFIRMED,
+            )
+            diagnosis = str(fact.value) if fact and fact.value is not None else ""
+            matched = next((d for d in kg_diseases if d == diagnosis), None)
             kg_match = "完全匹配" if matched else ("部分匹配" if kg_diseases else "无KG数据")
             for c in hard_constraints:
                 if not matched or c["disease"] != matched:
@@ -276,7 +326,14 @@ class JudgeAgent:
                     kg_match = "冲突"
                     vetoed = True
                     break
-            agent_diagnoses.append({"agent": pathology.agent, "claim": claim, "kg_match": kg_match, "conflict_reason": rule_violations[-1] if rule_violations else ""})
+            agent_diagnoses.append(
+                {
+                    "agent": pathology.agent,
+                    "claim": diagnosis,
+                    "kg_match": kg_match,
+                    "conflict_reason": rule_violations[-1] if rule_violations else "",
+                }
+            )
         return {"agent_diagnoses": agent_diagnoses, "rule_violations": rule_violations, "vetoed": vetoed, "kg_diseases": kg_diseases}
 
     @staticmethod
@@ -285,17 +342,21 @@ class JudgeAgent:
         kg_diseases = list(kg.get("diseases", []))
         if not kg_diseases:
             return []
-        mentioned = set()
-        for o in outputs:
-            if o.layer != "专家层":
-                continue
-            for d in kg_diseases:
-                if d in o.claim:
-                    mentioned.add(d)
-            alt = (o.counterfactual or {}).get("alternative", "")
-            for d in kg_diseases:
-                if d in alt:
-                    mentioned.add(d)
+        view = FactView.combine(
+            *(
+                output.facts
+                for output in outputs
+                if output.layer == "专家层"
+            )
+        )
+        mentioned = {
+            str(fact.value)
+            for fact in (
+                *view.filter(FactCode.PATHOLOGY_PRIMARY_DIAGNOSIS),
+                *view.filter(FactCode.PATHOLOGY_ALTERNATIVE_CANDIDATE),
+            )
+            if fact.value is not None
+        }
         return [d for d in kg_diseases if d not in mentioned]
 
     def _omission_analysis(self, outputs, kg, consistency) -> dict[str, Any]:
@@ -358,21 +419,41 @@ class JudgeAgent:
         confidence = round(min(0.92, max(0.25, sum(c * c for c in cal_conf) / weighted_total)), 2)
         sensor_readings = self._sensor_readings(outputs)
         consistency = self._kg_consistency(outputs, kg, sensor_readings)
-        pathology = next((o for o in outputs if o.agent == "病理Agent"), None)
         meteorology = next((o for o in outputs if o.agent == "气象Agent"), None)
         cultivation = next((o for o in outputs if o.agent == "栽培Agent"), None)
+        upstream = FactView.combine(*(output.facts for output in outputs))
+        pathology_fact = upstream.first(
+            FactCode.PATHOLOGY_PRIMARY_DIAGNOSIS, status=FactStatus.CONFIRMED
+        )
+        pathology_insufficient = upstream.has(
+            FactCode.PATHOLOGY_EVIDENCE_INSUFFICIENT,
+            status=FactStatus.INSUFFICIENT,
+        )
+        meteorology_action = next(
+            (
+                fact
+                for fact in upstream.filter(
+                    FactCode.ACTION_RECOMMENDED, source="meteorology_agent"
+                )
+                if fact.recommended_action == ActionCode.IRRIGATION
+            ),
+            None,
+        )
         vetoed = consistency["vetoed"]
         if context.intent == "irrigate" and meteorology:
             decision = meteorology.claim
         elif (
             context.intent == "diagnose"
-            and pathology
-            and "病理证据不足" not in pathology.claim
+            and pathology_fact is not None
+            and not pathology_insufficient
             and vetoed
         ):
-            decision = f"待复核诊断：{pathology.claim}（与环境硬约束冲突，需人工复核）"
-        elif pathology and "病理证据不足" not in pathology.claim and not vetoed:
-            decision = pathology.claim
+            decision = (
+                f"待复核诊断：病理判断首选：{pathology_fact.value}"
+                "（与环境硬约束冲突，需人工复核）"
+            )
+        elif pathology_fact is not None and not pathology_insufficient and not vetoed:
+            decision = f"病理判断首选：{pathology_fact.value}"
         elif cultivation:
             decision = cultivation.claim
         else:
@@ -398,6 +479,16 @@ class JudgeAgent:
         if omission["append_warning"]:
             action_plan.append("存在集体忽略风险，建议补充检索KG中未覆盖病害并人工复核")
         need_human_review = bool(vetoed or debate.conflicts or confidence < 0.5 or debate.critic.get("escalate"))
+        decision_facts = self._decision_facts(
+            context=context,
+            sensor_readings=sensor_readings,
+            pathology_fact=pathology_fact,
+            pathology_insufficient=pathology_insufficient,
+            meteorology_action=meteorology_action,
+            vetoed=vetoed,
+            need_human_review=need_human_review,
+            confidence=confidence,
+        )
         kg_join = "、".join(consistency["kg_diseases"]) or "无"
         trace_parts = [f"KG参照疾病：{kg_join}"]
         if consistency["rule_violations"]:
@@ -429,7 +520,137 @@ class JudgeAgent:
         summary = f"Orchestrator 已完成 {context.greenhouse_id}/{context.crop} 的{context.intent} 工作流：{decision}。风险等级：{debate.risk_level}。"
         if debate_round >= 2:
             summary = f"【第二轮辩论后裁决】{summary}"
-        return DecisionOutput(summary=summary, decision=decision, confidence=confidence, risk_level=debate.risk_level, action_plan=action_plan[:6], debate=debate, traces=outputs, judge_mode="rules", need_human_review=need_human_review, reasoning_trace="；".join(trace_parts), judge_analysis={"kg": {"diseases": consistency["kg_diseases"], "triples": kg.get("triples", []), "rules": kg.get("rules", []), "hard_constraints": kg.get("hard_constraints", []), "backend": kg.get("backend", "memory"), "neo4j_connected": kg.get("neo4j_connected", False), "error": kg.get("error")}, "consistency": consistency, "sensor_readings": sensor_readings, "critic": debate.critic, "collective_omission": omission, "kg_evolution": kg_evo, "calibration": self.calibrator.status()})
+        return DecisionOutput(
+            summary=summary,
+            decision=decision,
+            confidence=confidence,
+            risk_level=debate.risk_level,
+            action_plan=action_plan[:6],
+            debate=debate,
+            traces=outputs,
+            judge_mode="rules",
+            need_human_review=need_human_review,
+            reasoning_trace="；".join(trace_parts),
+            judge_analysis={
+                "kg": {
+                    "diseases": consistency["kg_diseases"],
+                    "triples": kg.get("triples", []),
+                    "rules": kg.get("rules", []),
+                    "hard_constraints": kg.get("hard_constraints", []),
+                    "backend": kg.get("backend", "memory"),
+                    "neo4j_connected": kg.get("neo4j_connected", False),
+                    "error": kg.get("error"),
+                },
+                "consistency": consistency,
+                "sensor_readings": sensor_readings,
+                "critic": debate.critic,
+                "collective_omission": omission,
+                "kg_evolution": kg_evo,
+                "calibration": self.calibrator.status(),
+            },
+            facts=decision_facts,
+        )
+
+    @staticmethod
+    def _merge_facts(*groups: list[StructuredFact]) -> list[StructuredFact]:
+        merged: dict[str, StructuredFact] = {}
+        for group in groups:
+            for fact in group:
+                merged.setdefault(fact.fact_id, fact)
+        return list(merged.values())
+
+    @staticmethod
+    def _decision_facts(
+        *,
+        context: RequestContext,
+        sensor_readings: dict[str, float],
+        pathology_fact: StructuredFact | None,
+        pathology_insufficient: bool,
+        meteorology_action: StructuredFact | None,
+        vetoed: bool,
+        need_human_review: bool,
+        confidence: float,
+    ) -> list[StructuredFact]:
+        facts: list[StructuredFact] = []
+        greenhouse_id = context.greenhouse_id
+
+        def action_fact(
+            action: ActionCode,
+            *,
+            metric: str | None = None,
+            value: float | str | None = None,
+            unit: str | None = None,
+            threshold_result: str | None = None,
+            evidence_refs: tuple[str, ...] = (),
+        ) -> StructuredFact:
+            return StructuredFact(
+                fact_id=f"judge:{greenhouse_id}:{FactCode.ACTION_RECOMMENDED.value}:{action.value}",
+                code=FactCode.ACTION_RECOMMENDED,
+                source="rules_judge",
+                subject=greenhouse_id,
+                status=FactStatus.CONFIRMED,
+                recommended_action=action,
+                metric=metric,
+                value=value,
+                unit=unit,
+                threshold_result=threshold_result,
+                confidence=confidence,
+                evidence_refs=evidence_refs,
+            )
+
+        if pathology_fact is not None and not pathology_insufficient:
+            facts.append(
+                action_fact(
+                    ActionCode.SPRAY,
+                    value=str(pathology_fact.value or ""),
+                    evidence_refs=(pathology_fact.fact_id,),
+                )
+            )
+        if context.intent == "irrigate" and meteorology_action is not None:
+            facts.append(
+                action_fact(
+                    ActionCode.IRRIGATION,
+                    evidence_refs=(meteorology_action.fact_id,),
+                )
+            )
+        humidity = sensor_readings.get("humidity")
+        if humidity is not None and humidity > 70.0:
+            facts.append(
+                action_fact(
+                    ActionCode.DRAINAGE,
+                    metric="relative_humidity",
+                    value=humidity,
+                    unit="%",
+                    threshold_result="above",
+                )
+            )
+        if vetoed:
+            facts.append(
+                StructuredFact(
+                    fact_id=f"judge:{greenhouse_id}:{FactCode.KG_CONSTRAINT_TRIGGERED.value}",
+                    code=FactCode.KG_CONSTRAINT_TRIGGERED,
+                    source="rules_judge",
+                    subject=greenhouse_id,
+                    status=FactStatus.CONFIRMED,
+                    severity=FactSeverity.CRITICAL,
+                    value=True,
+                    confidence=confidence,
+                )
+            )
+        if need_human_review:
+            facts.append(
+                StructuredFact(
+                    fact_id=f"judge:{greenhouse_id}:{FactCode.HUMAN_REVIEW_REQUIRED.value}",
+                    code=FactCode.HUMAN_REVIEW_REQUIRED,
+                    source="rules_judge",
+                    subject=greenhouse_id,
+                    status=FactStatus.CONFIRMED,
+                    severity=FactSeverity.WARNING,
+                    value=True,
+                    confidence=1.0,
+                )
+            )
+        return facts
 
     def _fallback_to_rules(
         self,
@@ -444,8 +665,24 @@ class JudgeAgent:
         format_retries: int = 0,
     ) -> DecisionOutput:
         """Record why the LLM Judge was unusable, then answer with rules."""
-        reason_code = classify_judge_failure(failure)
+        validation_failure = isinstance(failure, LLMOutputRejected)
+        reason_code = (
+            "llm_validation_failed"
+            if validation_failure
+            else classify_judge_failure(failure)
+        )
         decision = self._run_rule_judge(context, outputs, debate, kg, debate_round)
+        if validation_failure:
+            assert isinstance(failure, LLMOutputRejected)
+            decision.facts = self._merge_facts(
+                decision.facts,
+                [
+                    human_review_fact_for_validation_error(
+                        subject=context.greenhouse_id,
+                        errors=failure.errors,
+                    )
+                ],
+            )
         detail = redact_error_detail(failure, api_key=runtime.api_key)
         metadata = judge_runtime_metadata(
             runtime,
@@ -478,13 +715,103 @@ class JudgeAgent:
         )
         return self._enforce_abstention(decision, context, outputs)
 
+    @staticmethod
+    def _llm_candidate_sets(outputs, fb):
+        fact_view = FactView.combine(
+            *(output.facts for output in outputs),
+            fb.facts,
+        )
+        hypotheses = sorted(
+            {
+                str(fact.value)
+                for fact in (
+                    *fact_view.filter(FactCode.PATHOLOGY_PRIMARY_DIAGNOSIS),
+                    *fact_view.filter(FactCode.PATHOLOGY_ALTERNATIVE_CANDIDATE),
+                )
+                if fact.value is not None
+            }
+        )
+        actions = set(
+            FactView(fb.facts).recommended_actions()
+        )
+        if fact_view.has(FactCode.SENSOR_ANOMALY, status=FactStatus.ABNORMAL):
+            actions.add(ActionCode.SENSOR_CHECK)
+        if fact_view.has(
+            FactCode.VISION_EVIDENCE_MISSING, status=FactStatus.INSUFFICIENT
+        ):
+            actions.add(ActionCode.SAMPLE_COLLECTION)
+        if fact_view.has(FactCode.HUMAN_REVIEW_REQUIRED):
+            actions.add(ActionCode.HUMAN_REVIEW)
+        allowed_fact_ids = {
+            fact.fact_id
+            for fact in fact_view.facts
+        }
+        return frozenset(hypotheses), frozenset(actions), frozenset(allowed_fact_ids)
+
+    @staticmethod
+    def _constrained_decision_facts(
+        *,
+        subject: str,
+        conflict_fallback: list[StructuredFact],
+        output: ConstrainedJudgeOutput,
+        supporting_confidence: float,
+    ) -> list[StructuredFact]:
+        facts = [
+            fact
+            for fact in conflict_fallback
+            if not (
+                fact.code == FactCode.ACTION_RECOMMENDED
+                and fact.source == "rules_judge"
+            )
+        ]
+        for action in output.recommended_actions:
+            facts.append(
+                StructuredFact(
+                    fact_id=(
+                        f"llm_judge:{subject}:"
+                        f"{FactCode.ACTION_RECOMMENDED.value}:{action.value}"
+                    ),
+                    code=FactCode.ACTION_RECOMMENDED,
+                    source="llm_judge",
+                    subject=subject,
+                    status=FactStatus.CONFIRMED,
+                    recommended_action=action,
+                    confidence=supporting_confidence,
+                    evidence_refs=output.supporting_fact_ids,
+                )
+            )
+        return facts
+
+    @staticmethod
+    def _constrained_decision_text(output: ConstrainedJudgeOutput) -> str:
+        if output.status == CandidateSelectionStatus.INSUFFICIENT:
+            return "证据不足，暂不进行病害定性"
+        if output.status == CandidateSelectionStatus.UNKNOWN:
+            return "无法确认候选诊断，需补充信息"
+        assert output.selected_hypothesis_id is not None
+        return f"病理判断首选：{output.selected_hypothesis_id}"
+
     def _run_llm_judge(self, context, outputs, debate, kg, debate_round=1, *, runtime=None, repair_hint=None):
         config = runtime or resolve_judge_config()
         if not config.configured:
             raise JudgeConfigurationError("未设置 Judge API Key")
         from openai import OpenAI
         outputs, memory_gate = self._gate_memory_outputs(outputs)
-        payload = self._build_judge_payload(context, outputs, debate, kg)
+        fallback = self._run_rule_judge(
+            context, outputs, debate, kg, debate_round
+        )
+        allowed_hypotheses, allowed_actions, allowed_fact_ids = (
+            self._llm_candidate_sets(outputs, fallback)
+        )
+        payload = self._build_judge_payload(
+            context,
+            outputs,
+            debate,
+            kg,
+            allowed_hypotheses=allowed_hypotheses,
+            allowed_actions=allowed_actions,
+            allowed_fact_ids=allowed_fact_ids,
+        )
         client = OpenAI(
             api_key=config.api_key,
             base_url=config.base_url,
@@ -525,23 +852,23 @@ class JudgeAgent:
             raise JudgeResponseFormatError("响应缺少 choices[0].message.content") from exc
         if not isinstance(content, str) or not content.strip():
             raise JudgeResponseFormatError("Judge 返回了空响应")
-        try:
-            llm = json.loads(content)
-        except json.JSONDecodeError as exc:
-            raise JudgeResponseFormatError("Judge 响应不是有效 JSON") from exc
-        if not isinstance(llm, dict):
-            raise JudgeResponseFormatError("Judge 响应必须是 JSON 对象")
-        decision_text = llm.get("final_diagnosis") or llm.get("decision")
-        if not isinstance(decision_text, str) or not decision_text.strip():
-            raise JudgeResponseFormatError("缺少非空 final_diagnosis/decision")
-        raw_confidence = llm.get("final_confidence", llm.get("confidence"))
-        try:
-            confidence = float(raw_confidence)
-        except (TypeError, ValueError) as exc:
-            raise JudgeResponseFormatError("final_confidence/confidence 必须是数字") from exc
-        if not 0.0 <= confidence <= 1.0:
-            raise JudgeResponseFormatError("confidence 必须位于 [0,1]")
-        self_report = round(confidence, 2)
+        validation = validate_judge_output(
+            content,
+            allowed_hypothesis_ids=allowed_hypotheses,
+            allowed_actions=allowed_actions,
+            allowed_fact_ids=allowed_fact_ids,
+        )
+        if not validation.valid:
+            raise LLMOutputRejected(validation.errors)
+        constrained = validation.value
+        assert isinstance(constrained, ConstrainedJudgeOutput)
+        if (
+            fallback.judge_analysis.get("consistency", {}).get("vetoed")
+            and constrained.selected_hypothesis_id is not None
+        ):
+            raise LLMOutputRejected(
+                ("selected hypothesis violates a KG diagnostic hard constraint",)
+            )
         token_usage = self._extract_token_usage(resp)
         _logger.info(
             "Judge response: status=success provider=%s endpoint=%s model=%s usage=%s",
@@ -550,54 +877,142 @@ class JudgeAgent:
             config.model,
             token_usage,
         )
-        fb = self._run_rule_judge(context, outputs, debate, kg, debate_round)
         consistency = self._sample_self_consistency(
-            client, config, messages, decision_text.strip(), kg
+            client,
+            config,
+            messages,
+            constrained,
+            allowed_hypotheses=allowed_hypotheses,
+            allowed_actions=allowed_actions,
+            allowed_fact_ids=allowed_fact_ids,
         )
         agreement = consistency.get("agreement")
-        signals = compute_decision_signals(llm, fb.judge_analysis, debate, agreement)
+        consistency_data = fallback.judge_analysis.get("consistency", {})
+        signal_input = {
+            "final_confidence": fallback.confidence,
+            "consistency_analysis": {
+                "agent_diagnoses": consistency_data.get("agent_diagnoses", []),
+                "critical_conflicts": consistency_data.get("rule_violations", []),
+            },
+            "evidence_scores": {},
+            "kg_contribution": 0,
+        }
+        signals = compute_decision_signals(
+            signal_input,
+            fallback.judge_analysis,
+            debate,
+            agreement,
+        )
         structural_score = combine_decision_score(signals)
         if agreement is None:
-            # No agreement signal: the remaining features were measured to carry
-            # almost no information.  Do not fabricate a confident number.
             confidence = round(min(0.65, structural_score), 4)
             confidence_scored = False
         else:
             confidence = self.decision_calibrator.calibrate(structural_score)
             confidence_scored = True
-        decision, abstention_policy = self._apply_abstention_policy(
-            decision_text.strip(), signals, outputs
+
+        selected = constrained.status == CandidateSelectionStatus.SELECTED
+        if not selected:
+            confidence = min(confidence, 0.35)
+        need_human_review = bool(
+            fallback.need_human_review
+            or not selected
+            or not confidence_scored
+            or constrained.risk_level == "high"
         )
+        if confidence > 0.9 and (need_human_review or debate.conflicts):
+            confidence = 0.9
+            need_human_review = True
+
+        decision_text = self._constrained_decision_text(constrained)
         confidence_design = {
-            "self_report": self_report,
+            "self_report": fallback.confidence,
+            "model_self_report": None,
             "structural_score": structural_score,
             "derived_confidence": confidence,
             "scored": confidence_scored,
             "agreement": agreement,
             "signals": signals,
-            "abstention": abstention_policy,
             "self_consistency": consistency,
             "calibration": self.decision_calibrator.status(),
+            "constrained_output": constrained.model_dump(mode="json"),
         }
-        action_plan = self._clean_string_list(llm.get("action_plan")) or fb.action_plan
-        risk_level = str(llm.get("risk_level") or fb.risk_level).lower()
-        if risk_level not in {"low", "medium", "high"}:
-            risk_level = fb.risk_level
-        need_human_review = bool(llm.get("need_human_review", fb.need_human_review))
-        if abstention_policy.get("overridden"):
-            need_human_review = True
-        if not confidence_scored:
-            need_human_review = True
-        if confidence > 0.9 and (need_human_review or debate.conflicts):
-            confidence = 0.9
-            need_human_review = True
-        summary = str(llm.get("summary") or fb.summary)
-        if "DeepSeek" not in summary:
-            summary = f"DeepSeek Judge 结构化裁决：{summary}"
+        risk_level = (
+            constrained.risk_level
+            if constrained.risk_level != "unknown"
+            else fallback.risk_level
+        )
+        action_plan = (
+            list(fallback.action_plan)
+            if selected
+            else [
+                "请补充作物品种、生育期和症状发生时间",
+                "提供病株与健康株的近距离照片",
+                "补充近期温湿度及农事记录",
+            ]
+        )
+        subject = context.greenhouse_id or "unknown"
+        decision_facts = self._constrained_decision_facts(
+            subject=subject,
+            conflict_fallback=list(fallback.facts),
+            output=constrained,
+            supporting_confidence=max(0.05, min(0.95, confidence)),
+        )
+        if need_human_review and not any(
+            fact.code == FactCode.HUMAN_REVIEW_REQUIRED
+            for fact in decision_facts
+        ):
+            decision_facts.append(
+                StructuredFact(
+                    fact_id=(
+                        f"llm_judge:{subject}:"
+                        f"{FactCode.HUMAN_REVIEW_REQUIRED.value}"
+                    ),
+                    code=FactCode.HUMAN_REVIEW_REQUIRED,
+                    source="llm_judge",
+                    subject=subject,
+                    status=FactStatus.CONFIRMED,
+                    severity=FactSeverity.WARNING,
+                    value=constrained.status.value,
+                    confidence=1.0,
+                )
+            )
+        omission = fallback.judge_analysis.get("collective_omission", {})
+        explanation = constrained.explanation.strip()
+        summary = f"DeepSeek Judge 受控裁决：{decision_text}"
+        if explanation:
+            summary = f"DeepSeek Judge 受控裁决：{explanation}"
         if debate_round >= 2:
             summary = f"【第二轮辩论后裁决】{summary}"
-        omission = fb.judge_analysis.get("collective_omission", {})
-        result = DecisionOutput(summary=summary, decision=decision, confidence=confidence, risk_level=risk_level, action_plan=action_plan[:6], debate=debate, traces=outputs, judge_mode="deepseek", need_human_review=need_human_review, reasoning_trace=str(llm.get("reasoning_trace") or fb.reasoning_trace), judge_analysis={"consistency_analysis": llm.get("consistency_analysis", {}), "evidence_scores": llm.get("evidence_scores", {}), "kg_contribution": llm.get("kg_contribution", ""), "kg": {"diseases": kg.get("diseases", []), "rules": kg.get("rules", []), "backend": kg.get("backend", "memory")}, "critic": debate.critic, "collective_omission": omission, "kg_evolution": fb.judge_analysis.get("kg_evolution", {}), "calibration": self.calibrator.status(), "confidence_design": confidence_design, "memory_gate": memory_gate}, token_usage=token_usage)
+        result = DecisionOutput(
+            summary=summary,
+            decision=decision_text,
+            confidence=confidence,
+            risk_level=risk_level,
+            action_plan=action_plan[:6],
+            debate=debate,
+            traces=outputs,
+            judge_mode="deepseek",
+            need_human_review=need_human_review,
+            reasoning_trace=explanation or fallback.reasoning_trace,
+            judge_analysis={
+                "consistency_analysis": consistency_data,
+                "kg_contribution": 0,
+                "kg": {
+                    "diseases": kg.get("diseases", []),
+                    "rules": kg.get("rules", []),
+                    "backend": kg.get("backend", "memory"),
+                },
+                "critic": debate.critic,
+                "collective_omission": omission,
+                "kg_evolution": fallback.judge_analysis.get("kg_evolution", {}),
+                "calibration": self.calibrator.status(),
+                "confidence_design": confidence_design,
+                "memory_gate": memory_gate,
+            },
+            token_usage=token_usage,
+            facts=decision_facts,
+        )
         _attach_judge_runtime(
             result,
             judge_runtime_metadata(
@@ -616,7 +1031,17 @@ class JudgeAgent:
             k = 3
         return max(1, min(k, 5))
 
-    def _sample_self_consistency(self, client, config, messages, primary_decision, kg):
+    def _sample_self_consistency(
+        self,
+        client,
+        config,
+        messages,
+        primary_output: ConstrainedJudgeOutput,
+        *,
+        allowed_hypotheses: frozenset[str],
+        allowed_actions: frozenset[ActionCode],
+        allowed_fact_ids: frozenset[str],
+    ):
         """ADR-005: sample the Judge k times and measure decision agreement.
 
         Agreement across samples is the only signal in this system that has been
@@ -626,9 +1051,12 @@ class JudgeAgent:
         k = self._self_consistency_k()
         if k <= 1:
             return {"k": 1, "agreement": None, "labels": []}
-        known = [str(d) for d in (kg.get("diseases") or []) if str(d).strip()]
-        primary_label = _normalize_label({"decision": primary_decision}, known_labels=known)
-        labels = []
+        primary_label = (
+            primary_output.selected_hypothesis_id
+            if primary_output.status == CandidateSelectionStatus.SELECTED
+            else primary_output.status.value
+        )
+        labels: list[str] = []
         attempts = 0
         failures = 0
         failure_codes: dict[str, int] = {}
@@ -643,7 +1071,7 @@ class JudgeAgent:
                     temperature=0.7,
                     response_format={"type": "json_object"},
                 )
-                data = json.loads(resp.choices[0].message.content)
+                raw = resp.choices[0].message.content or ""
             except Exception as exc:  # noqa: BLE001 - keep sampling, count the failure
                 failures += 1
                 code = classify_failure(exc)
@@ -655,8 +1083,25 @@ class JudgeAgent:
                     redact_error_detail(exc, api_key=config.api_key),
                 )
                 continue
-            text = data.get("final_diagnosis") or data.get("decision") or ""
-            labels.append(_normalize_label({"decision": text}, known_labels=known))
+            validation = validate_judge_output(
+                raw,
+                allowed_hypothesis_ids=allowed_hypotheses,
+                allowed_actions=allowed_actions,
+                allowed_fact_ids=allowed_fact_ids,
+            )
+            if not validation.valid:
+                failures += 1
+                code = "llm_validation_failed"
+                failure_codes[code] = failure_codes.get(code, 0) + 1
+                continue
+            sample = validation.value
+            assert isinstance(sample, ConstrainedJudgeOutput)
+            label = (
+                sample.selected_hypothesis_id
+                if sample.status == CandidateSelectionStatus.SELECTED
+                else sample.status.value
+            )
+            labels.append(str(label))
         if not labels:
             return {
                 "k": k,
@@ -757,30 +1202,67 @@ class JudgeAgent:
         detail.update({"abstained": False, "overridden": True, "candidate": candidate})
         return candidate, detail
 
-    def _build_judge_payload(self, context, outputs, debate, kg):
+    def _build_judge_payload(
+        self,
+        context,
+        outputs,
+        debate,
+        kg,
+        *,
+        allowed_hypotheses,
+        allowed_actions,
+        allowed_fact_ids,
+    ):
         sr = self._sensor_readings(outputs)
-        return {"现场数据": {"作物": context.crop, "温室": context.greenhouse_id, "意图": context.intent, "症状描述": context.query, "环境参数": sr}, "专家Agent意见": [{"agent": o.agent, "layer": o.layer, "diagnosis": o.claim, "confidence": o.confidence, "evidence": o.evidence, "warnings": o.warnings, "action": o.recommendations, "counterfactual": o.counterfactual, "counterfactual_observations": o.counterfactual_observations} for o in outputs], "知识图谱": {"kg_triples": kg.get("triple_strings", []), "kg_rules": kg.get("rules", []), "hard_constraints": kg.get("hard_constraints", [])}, "debate": asdict(debate), "output_schema": {"final_diagnosis": "最终疾病名称", "final_confidence": "0到1的数字", "need_human_review": "true/false", "summary": "一句中文总结", "risk_level": "low|medium|high", "action_plan": "最多6条可执行中文建议", "reasoning_trace": "300字内裁决逻辑", "consistency_analysis": {"agent_diagnoses": [{"agent": "", "claim": "", "kg_match": "完全匹配/部分匹配/冲突", "conflict_reason": ""}], "critical_conflicts": [], "rule_violations": [], "collective_omission": "KG中存在但所有专家(含反事实)均未提及的病害列表"}, "evidence_scores": {"agent_name": "1-10分数"}, "kg_contribution": "KG对置信度的提升/降低幅度，如+0.15"}}
+        facts = [
+            {
+                "fact_id": fact.fact_id,
+                "code": fact.code.value,
+                "status": fact.status.value,
+                "source": fact.source,
+                "value": fact.value,
+                "confidence": fact.confidence,
+            }
+            for output in outputs
+            for fact in output.facts
+        ]
+        return {
+            "现场数据": {
+                "作物": context.crop,
+                "温室": context.greenhouse_id,
+                "意图": context.intent,
+                "症状描述": context.query,
+                "环境参数": sr,
+            },
+            "候选假设ID": sorted(allowed_hypotheses),
+            "允许动作": sorted(action.value for action in allowed_actions),
+            "允许事实ID": sorted(allowed_fact_ids),
+            "候选事实": facts,
+            "知识图谱": {
+                "kg_triples": kg.get("triple_strings", []),
+                "kg_rules": kg.get("rules", []),
+                "diagnostic_constraints": kg.get("hard_constraints", []),
+            },
+            "output_schema": {
+                "status": "selected | insufficient | unknown",
+                "selected_hypothesis_id": "只能从候选假设ID中选择，否则为null",
+                "recommended_actions": "只能从允许动作中选择",
+                "risk_level": "low | medium | high | unknown",
+                "supporting_fact_ids": "只能从允许事实ID中选择",
+                "explanation": "纯展示解释，不参与路由或工具选择",
+            },
+        }
 
     @staticmethod
     def _judge_system_prompt() -> str:
-        return """你是农业多智能体决策系统中的首席裁判官 (Judge Agent)。你的任务不是自己诊断，而是严格审查其他农业专家 Agent 的诊断意见，并利用农业知识图谱 (KG) 作为客观验证基准，进行一致性检查、争议裁决，最终输出一个高置信度的决策。
-
-你将收到一份 JSON，包含：现场数据、专家Agent意见(含每人的 counterfactual 反事实替代诊断)、知识图谱(kg_triples/kg_rules/hard_constraints)、debate、output_schema。
-
-你必须严格按顺序执行以下审查步骤：
-1. 知识图谱一致性校验：逐一检查每个专家诊断是否在 KG 中有直接或间接支持，标记 完全匹配/部分匹配/冲突。
-2. 专家间交叉验证：找出共识点与分歧点。
-3. 规则硬约束检查：检查环境参数是否违反 hard_constraints；若违反，该诊断直接否决。
-4. 证据权重计算：给每个专家证据打分(1-10)。
-5. 最终裁决与置信度融合：综合专家加权信任分与KG匹配度。
-6. 反事实一致性审查：检查每位专家给出的"替代诊断及排除理由"是否合理；若多位专家的反事实指向同一被忽略方向，需重点复核。
-7. 集体忽略检测：若 KG 中存在某病害，但所有专家(含反事实)均未提及，视为集体忽略风险，应在 consistency_analysis.collective_omission 中标注，并将最终置信度适度下调(约0.2)。
-
-重要约束：
-- 综合KG、专家、规则三方，绝不依赖单一方面。
-- KG与专家经验严重对立时，倾向降低置信度而非强行站队。
-- 没有足够证据时，宁可给"无法定论"并建议采集更多数据。
-- 只输出 JSON。"""
+        return (
+            "你是农业决策系统中的受控 Judge。你只能从输入给出的候选假设ID、"
+            "允许动作和允许事实ID中选择，不得生成任何新 ID、诊断名、动作名或工具名。"
+            "证据不足时 status=insufficient；无法识别时 status=unknown，且 recommended_actions 必须为空。"
+            "explanation 只用于展示，不产生执行授权。只输出严格 JSON，字段为："
+            "status, selected_hypothesis_id, recommended_actions, risk_level, "
+            "supporting_fact_ids, explanation。"
+        )
 
     @staticmethod
     def _clean_string_list(v): return [str(x).strip() for x in v if str(x).strip()] if isinstance(v, list) else []

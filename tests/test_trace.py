@@ -12,7 +12,13 @@ import json
 
 import pytest
 
-from acis.core.types import AgentOutput, DebateResult, DecisionOutput, RequestContext  # noqa: E402
+from acis.core.types import (  # noqa: E402
+    ActionCode,
+    AgentOutput,
+    DebateResult,
+    DecisionOutput,
+    RequestContext,
+)
 from acis.observability.trace import (  # noqa: E402
     REQUIRED_STAGES,
     STAGE_ORDER,
@@ -94,7 +100,9 @@ def _tool_result() -> ToolRoutingResult:
     return ToolRoutingResult(
         requests=[
             ToolRequest(
+                    request_id="preview:spray_workorder",
                 tool_name="spray_workorder",
+                    action_code=ActionCode.SPRAY,
                 parameters={"goal": "g"},
                 priority="medium",
                 timeout=15.0,
@@ -300,8 +308,10 @@ def test_export_trace_json_payload_is_json_native():
     trace = _full_trace()
     data = json.loads(export_trace_json(trace))
     assert data["experts"][0]["agent"] == "病理Agent"
-    assert "retry_policy" in data["tool_router"][0]["requests"][0]
-    assert data["tool_router"][0]["requests"][0]["retry_policy"]["max_attempts"] >= 1
+    request = data["tool_router"][0]["requests"][0]
+    assert request["action_code"] == "spray"
+    assert "retry_max_attempts" in request
+    assert request["retry_max_attempts"] >= 1
 
 
 def test_export_trace_json_with_ensure_ascii():

@@ -5,7 +5,13 @@
 """
 from __future__ import annotations
 
-from acis.core.types import AgentOutput, RequestContext
+from acis.core.types import (
+    AgentOutput,
+    FactCode,
+    FactStatus,
+    RequestContext,
+    StructuredFact,
+)
 
 
 class CaseMemoryAgent:
@@ -27,6 +33,18 @@ class CaseMemoryAgent:
                     "feedback_note": top.get("feedback_note"),
                 },
                 recommendations=[f"参考已确认案例 #{top['id']} 的处置经验，核对关键症状"],
+                facts=[
+                    StructuredFact(
+                        fact_id=f"case:{context.greenhouse_id}:{FactCode.MEMORY_CASE_CONFIRMED.value}",
+                        code=FactCode.MEMORY_CASE_CONFIRMED,
+                        source="case_memory_agent",
+                        subject=context.greenhouse_id,
+                        status=FactStatus.CONFIRMED,
+                        value=top["decision"],
+                        confidence=0.75,
+                        evidence_refs=(f"confirmed-{top['id']}",),
+                    )
+                ],
             )
         if context.crop == "tomato" and any(k in context.query for k in ["黄斑", "霉层", "背面"]):
             return AgentOutput(layer="记忆层", agent=self.name, claim="内置示例模式与高湿环境下番茄叶霉病相似", confidence=0.55, evidence={"case_id": "case-tomato-leaf-mold-001", "source": "builtin_pattern", "pattern": "番茄 + 黄斑 + 叶背霉层 + 高湿风险"}, recommendations=["优先排查通风不足、叶面结露和下部老叶发病"], execution={"status": "success", "mode": "builtin_pattern"})

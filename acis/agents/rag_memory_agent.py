@@ -1,7 +1,13 @@
 """RagMemoryAgent — 记忆层 RAG 检索"""
 from __future__ import annotations
 
-from acis.core.types import AgentOutput, RequestContext
+from acis.core.types import (
+    AgentOutput,
+    FactCode,
+    FactStatus,
+    RequestContext,
+    StructuredFact,
+)
 from acis.knowledge.rag.retriever import retrieve_with_backend
 
 
@@ -69,4 +75,15 @@ class RagMemoryAgent:
             warnings=warnings,
             recommendations=["围绕最高匹配病害核对关键症状"],
             execution=execution,
+            facts=[
+                StructuredFact(
+                    fact_id=f"rag:{context.greenhouse_id}:{FactCode.MEMORY_DIAGNOSIS_SUPPORT.value}",
+                    code=FactCode.MEMORY_DIAGNOSIS_SUPPORT,
+                    source="rag_agent",
+                    subject=context.greenhouse_id,
+                    status=FactStatus.SUSPECTED,
+                    value=top.get("title", ""),
+                    confidence=confidence,
+                )
+            ],
         )

@@ -40,7 +40,7 @@ def test_format_error_is_retried_once_with_a_repair_hint(monkeypatch):
 
     assert len(calls) == 2
     assert calls[0]["repair_hint"] is None
-    assert "final_diagnosis" in calls[1]["repair_hint"]
+    assert "selected_hypothesis_id" in calls[1]["repair_hint"]
     assert decision.judge_mode == "deepseek"
     assert decision.judge_analysis["judge_runtime"]["format_retries"] == 1
 

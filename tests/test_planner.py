@@ -1,207 +1,216 @@
-"""Unit tests for the Planner MVP (Sprint 01).
+"""Planner contract after the fact/policy split.
 
-Covers the deterministic rule-based path of ``Planner.plan`` and the
-``ACIS_ENABLE_PLANNER`` wiring in ``planner.build_planner``. The optional
-DeepSeek LLM path is not exercised here (no API key); it mirrors JudgeAgent and
-falls back to rules on failure.
+Planner recommends policy-neutral actions; it never maps to tool names.
+Tool resolution and hard gates belong to ``acis.policy.PolicyEngine``.
 """
 from __future__ import annotations
 
-from acis.core.types import AgentOutput, DebateResult, DecisionOutput  # noqa: E402
-from acis.reasoning.planner import ExecutionPlan, Planner, build_planner  # noqa: E402
+from acis.core.types import (
+    ActionCode,
+    AgentOutput,
+    DebateResult,
+    DecisionOutput,
+    FactCode,
+    FactSeverity,
+    FactStatus,
+    StructuredFact,
+)
+from acis.reasoning.planner import ExecutionPlan, Planner, build_planner
 
 
-def _trace(agent: str, claim: str, confidence: float = 0.7) -> AgentOutput:
-    return AgentOutput(layer="专家层", agent=agent, claim=claim, confidence=confidence)
+def _fact(
+    code: FactCode,
+    *,
+    status: FactStatus,
+    action: ActionCode | None = None,
+    severity: FactSeverity = FactSeverity.INFO,
+) -> StructuredFact:
+    return StructuredFact(
+        fact_id=f"test:{code.value}:{action.value if action else 'none'}",
+        code=code,
+        source="test",
+        subject="gh-a",
+        status=status,
+        severity=severity,
+        recommended_action=action,
+        confidence=0.8,
+    )
 
 
-def _debate(conflicts=None, missing=None, risk_level="medium") -> DebateResult:
+def _trace(agent: str, *facts: StructuredFact, confidence: float = 0.7) -> AgentOutput:
+    return AgentOutput(
+        layer="专家层",
+        agent=agent,
+        claim="展示文本不参与路由",
+        confidence=confidence,
+        facts=list(facts),
+    )
+
+
+def _debate(*facts: StructuredFact, missing=None, risk_level="medium") -> DebateResult:
     return DebateResult(
         consensus=[],
-        conflicts=conflicts or [],
+        conflicts=[],
         missing_evidence=missing or [],
         risk_level=risk_level,
+        facts=list(facts),
     )
 
 
 def _decision(
-    decision_text="病理判断首选：番茄灰霉病",
+    *,
+    decision_text="展示裁决",
     risk_level="medium",
     confidence=0.7,
     need_human_review=False,
     action_plan=None,
     debate=None,
     traces=None,
-    judge_analysis=None,
+    facts=None,
 ) -> DecisionOutput:
     return DecisionOutput(
-        summary="Orchestrator 已完成 gh-a/tomato 的 diagnose 工作流",
+        summary="summary",
         decision=decision_text,
         confidence=confidence,
         risk_level=risk_level,
-        action_plan=action_plan or ["清除病叶并降低湿度", "喷施嘧霉胺"],
+        action_plan=action_plan or ["清除病叶", "通风降湿"],
         debate=debate or _debate(),
-        traces=traces or [_trace("病理Agent", decision_text)],
+        traces=traces or [],
         judge_mode="rules",
         need_human_review=need_human_review,
-        reasoning_trace="KG参照疾病：番茄灰霉病；风险等级=medium",
-        judge_analysis=judge_analysis
-        or {"kg": {"diseases": ["番茄灰霉病"], "rules": [], "backend": "memory"}},
+        reasoning_trace="fact-backed",
+        judge_analysis={},
+        facts=list(facts or []),
     )
 
 
-def test_plan_returns_execution_plan_with_required_fields():
-    plan = Planner().plan(_decision())
+def _actions(plan: ExecutionPlan) -> set[ActionCode]:
+    return {
+        fact.recommended_action
+        for fact in plan.facts
+        if fact.recommended_action is not None
+    }
+
+
+def _diagnosis(*, confirmed=True) -> list[StructuredFact]:
+    if confirmed:
+        return [
+            _fact(
+                FactCode.PATHOLOGY_PRIMARY_DIAGNOSIS,
+                status=FactStatus.CONFIRMED,
+                severity=FactSeverity.WARNING,
+            )
+        ]
+    return [
+        _fact(
+            FactCode.PATHOLOGY_EVIDENCE_INSUFFICIENT,
+            status=FactStatus.INSUFFICIENT,
+            severity=FactSeverity.WARNING,
+        )
+    ]
+
+
+def test_plan_returns_policy_neutral_fields_and_no_tool_names():
+    plan = Planner().plan(
+        _decision(traces=[_trace("病理Agent", *_diagnosis())])
+    )
     assert isinstance(plan, ExecutionPlan)
-    for name in ("goal", "steps", "required_tools", "priority", "estimated_risk", "estimated_cost"):
-        assert hasattr(plan, name), name
     assert plan.goal
     assert plan.steps
+    assert plan.required_tools == ()
     assert plan.priority in {"low", "medium", "high"}
     assert plan.estimated_risk in {"low", "medium", "high"}
     assert plan.estimated_cost in {"low", "medium", "high"}
 
 
-def test_disease_claim_requires_spray_workorder_tool():
-    plan = Planner().plan(_decision(decision_text="病理判断首选：番茄灰霉病"))
-    assert "spray_workorder" in plan.required_tools
-
-
-def test_insufficient_evidence_excludes_spray_tool():
-    plan = Planner().plan(_decision(decision_text="病理证据不足，需补充图像"))
+def test_confirmed_diagnosis_recommends_spray_action_not_a_tool():
+    plan = Planner().plan(
+        _decision(traces=[_trace("病理Agent", *_diagnosis())])
+    )
+    assert ActionCode.SPRAY in _actions(plan)
     assert "spray_workorder" not in plan.required_tools
 
 
-def test_missing_evidence_requires_image_capture():
-    plan = Planner().plan(_decision(debate=_debate(missing=["缺少有效图像证据"])))
-    assert "image_capture" in plan.required_tools
+def test_insufficient_pathology_does_not_recommend_spray():
+    plan = Planner().plan(
+        _decision(traces=[_trace("病理Agent", *_diagnosis(confirmed=False))])
+    )
+    assert ActionCode.SPRAY not in _actions(plan)
 
 
-def test_irrigation_advice_requires_irrigation_tool():
-    traces = [_trace("气象Agent", "当前土壤偏干，支持灌溉")]
-    plan = Planner().plan(_decision(decision_text="建议灌溉", traces=traces))
-    assert "irrigation_control" in plan.required_tools
+def test_vision_gap_recommends_sample_collection():
+    missing = _fact(
+        FactCode.VISION_EVIDENCE_MISSING,
+        status=FactStatus.INSUFFICIENT,
+    )
+    plan = Planner().plan(_decision(traces=[_trace("视觉Agent", missing)]))
+    assert ActionCode.SAMPLE_COLLECTION in _actions(plan)
 
 
-def test_meteorology_claim_alone_does_not_dispatch_irrigation():
-    traces = [
-        _trace("病理Agent", "病理判断首选：番茄灰霉病"),
-        _trace("气象Agent", "气象条件支持灌溉"),
-    ]
+def test_sensor_anomaly_recommends_check_and_suppresses_sample_collection():
+    anomaly = _fact(
+        FactCode.SENSOR_ANOMALY,
+        status=FactStatus.ABNORMAL,
+        severity=FactSeverity.CRITICAL,
+    )
+    missing = _fact(
+        FactCode.VISION_EVIDENCE_MISSING,
+        status=FactStatus.INSUFFICIENT,
+    )
     plan = Planner().plan(
         _decision(
-            decision_text="病理判断首选：番茄灰霉病",
-            traces=traces,
-            judge_analysis={"sensor_readings": {"temperature": 29.0, "humidity": 59.7}},
+            traces=[
+                _trace("传感器Agent", anomaly),
+                _trace("视觉Agent", missing),
+            ]
         )
     )
-    assert "spray_workorder" in plan.required_tools
-    assert "irrigation_control" not in plan.required_tools
+    assert ActionCode.SENSOR_CHECK in _actions(plan)
+    assert ActionCode.SAMPLE_COLLECTION not in _actions(plan)
 
 
-def test_over_wet_reading_requires_irrigation_tool():
-    plan = Planner().plan(
-        _decision(judge_analysis={"sensor_readings": {"temperature": 29.0, "humidity": 74.5}})
+def test_irrigation_action_comes_from_structured_decision_fact():
+    irrigation = _fact(
+        FactCode.ACTION_RECOMMENDED,
+        status=FactStatus.CONFIRMED,
+        action=ActionCode.IRRIGATION,
     )
-    assert "irrigation_control" in plan.required_tools
-    assert "spray_workorder" in plan.required_tools
+    plan = Planner().plan(_decision(facts=[irrigation]))
+    assert ActionCode.IRRIGATION in _actions(plan)
+    assert plan.required_tools == ()
 
 
-def test_out_of_band_reading_requires_sensor_verify():
+def test_meteorology_display_text_alone_has_no_effect():
+    trace = _trace("气象Agent", confidence=0.72)
+    trace.claim = "气象条件支持灌溉"
     plan = Planner().plan(
-        _decision(judge_analysis={"sensor_readings": {"temperature": 37.0, "humidity": 47.9}})
+        _decision(decision_text="建议灌溉", traces=[trace])
     )
-    assert "sensor_verify" in plan.required_tools
+    assert _actions(plan) == set()
 
 
-def test_in_band_reading_does_not_require_sensor_verify():
-    plan = Planner().plan(
-        _decision(judge_analysis={"sensor_readings": {"temperature": 29.0, "humidity": 59.7}})
-    )
-    assert "sensor_verify" not in plan.required_tools
-    assert plan.required_tools == ["spray_workorder"]
-
-
-def test_out_of_band_reading_suppresses_image_capture():
+def test_human_review_is_policy_gate_not_a_planner_tool():
     plan = Planner().plan(
         _decision(
-            debate=_debate(missing=["缺少有效图像证据"]),
-            judge_analysis={"sensor_readings": {"temperature": 29.0, "humidity": 30.1}},
-        )
-    )
-    assert "sensor_verify" in plan.required_tools
-    assert "image_capture" not in plan.required_tools
-
-
-def test_in_band_reading_keeps_image_capture_for_missing_evidence():
-    plan = Planner().plan(
-        _decision(
-            debate=_debate(missing=["缺少有效图像证据"]),
-            judge_analysis={"sensor_readings": {"temperature": 29.0, "humidity": 59.7}},
-        )
-    )
-    assert "image_capture" in plan.required_tools
-    assert "sensor_verify" not in plan.required_tools
-
-
-def test_sensor_agent_anomaly_claim_still_requires_sensor_verify():
-    plan = Planner().plan(_decision(traces=[_trace("传感器Agent", "传感器读数异常，疑似故障")]))
-    assert plan.required_tools == ["sensor_verify"]
-
-
-def test_human_review_raises_priority_and_risk():
-    plan = Planner().plan(
-        _decision(
-            decision_text="请人工复核",
             need_human_review=True,
-            traces=[_trace("栽培Agent", "长势正常")],
+            traces=[_trace("栽培Agent")],
         )
     )
     assert plan.priority == "high"
     assert plan.estimated_risk == "high"
-    assert plan.required_tools == ["human_review"]
+    assert plan.required_tools == ()
 
 
-def test_human_review_not_dispatched_beside_concrete_tools():
-    plan = Planner().plan(_decision(need_human_review=True))
-    assert plan.priority == "high"
-    assert plan.estimated_risk == "high"
-    assert "spray_workorder" in plan.required_tools
-    assert "human_review" not in plan.required_tools
-
-
-def test_low_risk_confident_decision_is_low_priority():
-    plan = Planner().plan(
-        _decision(risk_level="low", confidence=0.9, debate=_debate(risk_level="low"))
-    )
-    assert plan.priority == "low"
-    assert plan.estimated_risk == "low"
-
-
-def test_steps_include_action_plan_and_review_bookends():
+def test_low_risk_clean_decision_has_no_action_facts():
     plan = Planner().plan(
         _decision(
-            action_plan=["第一步", "第二步"],
-            need_human_review=True,
-            debate=_debate(missing=["缺图"]),
-        )
-    )
-    assert plan.steps[0] == "人工复核裁决与关键证据后再执行"
-    assert "第一步" in plan.steps and "第二步" in plan.steps
-    assert plan.steps[-1] == "补充缺失证据并复评"
-
-
-def test_no_tools_when_clean_low_risk_decision():
-    plan = Planner().plan(
-        _decision(
-            decision_text="继续监测",
             risk_level="low",
             confidence=0.9,
             debate=_debate(risk_level="low"),
-            traces=[_trace("栽培Agent", "长势正常")],
+            traces=[_trace("栽培Agent")],
         )
     )
-    assert plan.required_tools == []
+    assert plan.facts == ()
 
 
 def test_planner_disabled_by_default(monkeypatch):

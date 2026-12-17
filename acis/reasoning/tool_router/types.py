@@ -11,6 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from acis.policy.models import ToolRequest
+
 
 @dataclass
 class RetryPolicy:
@@ -33,22 +35,6 @@ class ToolDescriptor:
     description: str = ""
     parameters: dict[str, Any] = field(default_factory=dict)
     timeout_seconds: float = 30.0
-    retry_policy: RetryPolicy = field(default_factory=RetryPolicy)
-
-
-@dataclass
-class ToolRequest:
-    """A request to execute a tool, produced by the router (not executed here).
-
-    Fields follow the Sprint 01 spec: ``tool_name``, ``parameters``,
-    ``priority``, ``timeout``, ``retry_policy``. RFC-005 additionally defines
-    ``request_id`` / ``caller``; these are deferred to the Executor sprint.
-    """
-
-    tool_name: str
-    parameters: dict[str, Any] = field(default_factory=dict)
-    priority: str = "medium"
-    timeout: float = 30.0
     retry_policy: RetryPolicy = field(default_factory=RetryPolicy)
 
 

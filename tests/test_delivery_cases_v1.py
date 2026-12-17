@@ -10,7 +10,14 @@ from acis.core.types import RequestContext
 from acis.knowledge.storage.repository import get_decision
 from acis.ui.demo_cases import DEMO_CASES
 
-MAIZE_QUERY, WHEAT_QUERY, INSUFFICIENT_QUERY = (case["query"] for case in DEMO_CASES)
+_MAIZE_RAW, _WHEAT_RAW, _INSUFFICIENT_RAW = (
+    case["query"] for case in DEMO_CASES
+)
+# Third-wave P0 requires explicit greenhouse context; keep these delivery cases
+# focused on diagnosis/report/trace behavior rather than ambiguity handling.
+MAIZE_QUERY = f"温室A {_MAIZE_RAW}"
+WHEAT_QUERY = f"温室A {_WHEAT_RAW}"
+INSUFFICIENT_QUERY = f"温室A {_INSUFFICIENT_RAW}"
 TEST_API_KEY = "acis-test-key-0123456789abcdef0123456789"
 
 
@@ -232,7 +239,12 @@ def test_builtin_case_patterns_are_not_claimed_as_confirmed_history(isolated_dat
 
 
 def test_critic_missing_credentials_records_rules_fallback(monkeypatch):
-    from acis.core.types import DebateResult
+    from acis.core.types import (
+        DebateResult,
+        FactCode,
+        FactStatus,
+        StructuredFact,
+    )
     from acis.reasoning.debate.critic import CriticEngine
 
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
@@ -246,6 +258,15 @@ def test_critic_missing_credentials_records_rules_fallback(monkeypatch):
         conflicts=["候选诊断结论冲突"],
         missing_evidence=[],
         risk_level="medium",
+        facts=[
+            StructuredFact(
+                fact_id="debate:conflict",
+                code=FactCode.DEBATE_CONFLICT_DETECTED,
+                source="debate",
+                status=FactStatus.CONFLICT,
+                value="candidate_conflict",
+            )
+        ],
     )
 
     _outputs, resolved = CriticEngine(use_llm=True).run(context, [], debate)

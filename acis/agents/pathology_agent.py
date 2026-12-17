@@ -1,7 +1,14 @@
 """PathologyAgent - 专家层 病理诊断（ACIS 2.0：内置反事实要求）"""
 from __future__ import annotations
 
-from acis.core.types import AgentOutput, RequestContext
+from acis.core.types import (
+    AgentOutput,
+    FactCode,
+    FactSeverity,
+    FactStatus,
+    RequestContext,
+    StructuredFact,
+)
 from acis.knowledge.rag.knowledge_base import diagnose_and_advise
 
 # ACIS 2.0 反事实要求（等价于在专家 System Prompt 末尾追加的固定段落）：
@@ -21,14 +28,56 @@ class PathologyAgent:
         current_conditions = {k: v for k, v in {"temperature": readings.get("air_temperature"), "humidity": readings.get("air_humidity"), "soil_moisture": readings.get("soil_moisture")}.items() if v is not None}
         diagnosis = diagnose_and_advise(context.crop, context.query, current_conditions)
         diseases = diagnosis.get("possible_diseases", [])
+        facts: list[StructuredFact] = []
         if diseases:
             top = diseases[0]
             top_name = top["name"]
             claim = f"病理判断首选：{top_name}"
             confidence = min(0.9, 0.45 + top.get("match_score", 0) * 0.08)
+            facts.append(
+                StructuredFact(
+                    fact_id=f"pathology:{context.greenhouse_id}:primary:{top_name}",
+                    code=FactCode.PATHOLOGY_PRIMARY_DIAGNOSIS,
+                    source="pathology_agent",
+                    subject=context.greenhouse_id,
+                    status=FactStatus.CONFIRMED,
+                    severity=FactSeverity.WARNING,
+                    value=top_name,
+                    confidence=confidence,
+                    display_meta={"match_score": top.get("match_score")},
+                )
+            )
+            for candidate in diseases[1:4]:
+                name = candidate.get("name")
+                if not name or name == top_name:
+                    continue
+                facts.append(
+                    StructuredFact(
+                        fact_id=f"pathology:{context.greenhouse_id}:alternative:{name}",
+                        code=FactCode.PATHOLOGY_ALTERNATIVE_CANDIDATE,
+                        source="pathology_agent",
+                        subject=context.greenhouse_id,
+                        status=FactStatus.SUSPECTED,
+                        value=name,
+                        confidence=min(
+                            0.89, 0.45 + candidate.get("match_score", 0) * 0.08
+                        ),
+                    )
+                )
         else:
             claim = "病理证据不足，暂不进行病害定性"
             confidence = 0.2
+            facts.append(
+                StructuredFact(
+                    fact_id=f"pathology:{context.greenhouse_id}:{FactCode.PATHOLOGY_EVIDENCE_INSUFFICIENT.value}",
+                    code=FactCode.PATHOLOGY_EVIDENCE_INSUFFICIENT,
+                    source="pathology_agent",
+                    subject=context.greenhouse_id,
+                    status=FactStatus.INSUFFICIENT,
+                    severity=FactSeverity.WARNING,
+                    confidence=confidence,
+                )
+            )
         counterfactual = self._build_counterfactual(diseases)
         warnings = list(diagnosis.get("environment_issues", []))
         if not diseases:
@@ -42,6 +91,7 @@ class PathologyAgent:
             warnings=warnings,
             recommendations=diagnosis.get("recommended_actions", []),
             counterfactual=counterfactual,
+            facts=facts,
         )
 
     @staticmethod

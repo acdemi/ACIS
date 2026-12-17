@@ -1,9 +1,9 @@
-"""ACIS Tool Router (Sprint 01, Phase 9) + Tool Executor (M4-1).
+"""Compatibility tool preview plus policy-gated Executor.
 
-The Router resolves an ExecutionPlan's required_tools into ToolRequests without
-executing them; the Executor (:mod:`.executor`) is the optional execution layer
-(RFC-005 ``Planner -> Tool Router -> Executor``). The Executor is unmounted by
-default and dry-run by default when mounted.
+The Router previews legacy ``ExecutionPlan.required_tools`` from the policy
+catalog for traces only. The Executor accepts solely an ``ALLOW``
+``PolicyDecision`` produced by :mod:`acis.policy`; it is unmounted by default
+and dry-run by default when mounted.
 """
 from acis.reasoning.tool_router.executor import (
     ToolExecutionResult,

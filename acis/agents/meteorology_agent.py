@@ -2,7 +2,15 @@
 from __future__ import annotations
 
 from acis.agents.weather import get_weather_alerts, get_weather_for_irrigation
-from acis.core.types import AgentOutput, RequestContext
+from acis.core.types import (
+    ActionCode,
+    AgentOutput,
+    FactCode,
+    FactSeverity,
+    FactStatus,
+    RequestContext,
+    StructuredFact,
+)
 
 # ACIS 2.0 反事实要求
 COUNTERFACTUAL_REQUIREMENT = (
@@ -38,4 +46,28 @@ class MeteorologyExpertAgent:
                 "alternative": "立即少量灌溉",
                 "rejection_reason": "气象窗口暂不强制灌溉，贸然补水可能在近期降雨或低温时段造成沤根，故排除立即灌溉。",
             }
-        return AgentOutput(layer="专家层", agent=self.name, claim=claim, confidence=0.72, evidence={"irrigation": irrigation, "alerts": alerts}, warnings=[a.get("description", str(a)) for a in active_alerts], recommendations=recommendations, counterfactual=counterfactual)
+        facts: list[StructuredFact] = []
+        if should_irrigate:
+            facts.append(
+                StructuredFact(
+                    fact_id=f"meteorology:{context.greenhouse_id}:{FactCode.ACTION_RECOMMENDED.value}:{ActionCode.IRRIGATION.value}",
+                    code=FactCode.ACTION_RECOMMENDED,
+                    source="meteorology_agent",
+                    subject=context.greenhouse_id,
+                    status=FactStatus.SUSPECTED,
+                    severity=FactSeverity.INFO,
+                    recommended_action=ActionCode.IRRIGATION,
+                    confidence=0.72,
+                )
+            )
+        return AgentOutput(
+            layer="专家层",
+            agent=self.name,
+            claim=claim,
+            confidence=0.72,
+            evidence={"irrigation": irrigation, "alerts": alerts},
+            warnings=[a.get("description", str(a)) for a in active_alerts],
+            recommendations=recommendations,
+            counterfactual=counterfactual,
+            facts=facts,
+        )

@@ -55,8 +55,7 @@ def test_tool_request_has_required_fields():
     assert isinstance(req.parameters, dict)
     assert req.priority == "high"
     assert req.timeout == 10.0
-    assert isinstance(req.retry_policy, RetryPolicy)
-    assert req.retry_policy.max_attempts == 3
+    assert req.retry_max_attempts == 3
 
 
 def test_priority_propagates_from_plan():
@@ -86,7 +85,7 @@ def test_custom_registry_overrides_descriptor():
     result = ToolRouter(registry=custom).route(_plan(["image_capture"]))
     req = result.requests[0]
     assert req.timeout == 5.0
-    assert req.retry_policy.max_attempts == 5
+    assert req.retry_max_attempts == 5
     assert req.parameters["mode"] == "macro"
 
 

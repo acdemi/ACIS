@@ -10,7 +10,14 @@ from __future__ import annotations
 import pytest
 
 from acis.agents.judge_agent import JudgeAgent
-from acis.core.types import AgentOutput, DebateResult, RequestContext
+from acis.core.types import (
+    AgentOutput,
+    DebateResult,
+    FactCode,
+    FactStatus,
+    RequestContext,
+    StructuredFact,
+)
 
 CULTIVATION_CLAIM = "已生成栽培管理建议"
 PATHOLOGY_CLAIM = "叶霉病"
@@ -42,7 +49,33 @@ def _sensor(humidity: float) -> AgentOutput:
 
 
 def _pathology(claim: str) -> AgentOutput:
-    return AgentOutput(layer="专家层", agent="病理Agent", claim=claim, confidence=0.7)
+    if "病理证据不足" in claim:
+        fact = StructuredFact(
+            fact_id="pathology:insufficient",
+            code=FactCode.PATHOLOGY_EVIDENCE_INSUFFICIENT,
+            source="pathology_agent",
+            subject="gh-veto",
+            status=FactStatus.INSUFFICIENT,
+            value=claim,
+            confidence=0.7,
+        )
+    else:
+        fact = StructuredFact(
+            fact_id=f"pathology:{claim}",
+            code=FactCode.PATHOLOGY_PRIMARY_DIAGNOSIS,
+            source="pathology_agent",
+            subject="gh-veto",
+            status=FactStatus.CONFIRMED,
+            value=claim,
+            confidence=0.7,
+        )
+    return AgentOutput(
+        layer="专家层",
+        agent="病理Agent",
+        claim=claim,
+        confidence=0.7,
+        facts=[fact],
+    )
 
 
 def _cultivation() -> AgentOutput:
@@ -129,7 +162,9 @@ def test_insufficient_pathology_with_veto_keeps_cultivation_fallback(judge):
         1,
     )
 
-    assert decision.judge_analysis["consistency"]["vetoed"] is True
+    # A candidate named only in display prose is not a confirmed diagnosis and
+    # therefore cannot trigger a KG veto.
+    assert decision.judge_analysis["consistency"]["vetoed"] is False
     assert decision.decision == CULTIVATION_CLAIM
     assert "待复核诊断" not in decision.decision
 
@@ -144,5 +179,5 @@ def test_diagnose_without_veto_still_uses_pathology_claim(judge):
     )
 
     assert decision.judge_analysis["consistency"]["vetoed"] is False
-    assert decision.decision == PATHOLOGY_CLAIM
+    assert decision.decision == f"病理判断首选：{PATHOLOGY_CLAIM}"
 
