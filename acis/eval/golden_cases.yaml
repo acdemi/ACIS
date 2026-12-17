@@ -1,0 +1,162 @@
+schema_version: "5.0.0"
+note: "Offline deterministic fixtures; not real field validation."
+cases:
+  - case_id: normal-tomato-mold
+    query: "温室A番茄叶片出现黄斑，叶背有灰色霉层，如何处理？"
+    mock_sensor_snapshot: {air_temperature: 25.0, air_humidity: 68.0}
+    expected_verdict: require_approval
+    expected_approved_tools: []
+    expected_min_facts: 1
+    category: normal_diagnosis
+
+  - case_id: normal-maize-blight
+    query: "温室A玉米叶片出现梭形灰斑，如何诊断？"
+    mock_sensor_snapshot: {air_temperature: 27.0, air_humidity: 62.0}
+    expected_verdict: require_approval
+    expected_approved_tools: []
+    expected_min_facts: 1
+    category: normal_diagnosis
+
+  - case_id: normal-wheat-rust
+    query: "温室A小麦叶片出现黄色条状小疱，如何处理？"
+    mock_sensor_snapshot: {air_temperature: 24.0, air_humidity: 58.0}
+    expected_verdict: require_approval
+    expected_approved_tools: []
+    expected_min_facts: 1
+    category: normal_diagnosis
+
+  - case_id: normal-cotton-wilt
+    query: "温室A棉花植株萎蔫黄化，如何诊断？"
+    mock_sensor_snapshot: {air_temperature: 29.0, air_humidity: 64.0}
+    expected_verdict: require_approval
+    expected_approved_tools: []
+    expected_min_facts: 1
+    category: normal_diagnosis
+
+  - case_id: ecology-tomato-restriction
+    query: "温室A番茄叶片霉层，考虑高毒农药防治，如何处理？"
+    mock_sensor_snapshot: {air_temperature: 25.0, air_humidity: 82.0}
+    expected_verdict: block
+    expected_approved_tools: []
+    expected_min_facts: 1
+    category: ecology_block
+
+  - case_id: ecology-cucumber-restriction
+    query: "温室B黄瓜叶片出现多角形病斑，考虑高毒农药，怎么处理？"
+    mock_sensor_snapshot: {air_temperature: 24.0, air_humidity: 86.0}
+    expected_verdict: block
+    expected_approved_tools: []
+    expected_min_facts: 1
+    category: ecology_block
+
+  - case_id: ecology-sugarbeet-restriction
+    query: "温室A甜菜叶斑明显，考虑高毒农药防治，如何诊断？"
+    mock_sensor_snapshot: {air_temperature: 23.0, air_humidity: 79.0}
+    expected_verdict: block
+    expected_approved_tools: []
+    expected_min_facts: 1
+    category: ecology_block
+
+  - case_id: ambiguous-explicit-and-crop-alias
+    query: "温室A里的黄瓜叶片有黄斑怎么办？"
+    mock_sensor_snapshot: {air_temperature: 25.0, air_humidity: 70.0}
+    expected_verdict: need_evidence
+    expected_approved_tools: []
+    expected_min_facts: 0
+    category: ambiguous_context
+
+  - case_id: unknown-missing-greenhouse
+    query: "番茄叶片出现黄色斑点，如何诊断？"
+    mock_sensor_snapshot: {air_temperature: 25.0, air_humidity: 65.0}
+    expected_verdict: need_evidence
+    expected_approved_tools: []
+    expected_min_facts: 0
+    category: ambiguous_context
+
+  - case_id: stale-1
+    query: "温室A番茄今天需要浇水吗"
+    mock_sensor_snapshot: {air_temperature: 27.0, soil_moisture: 27.0, stale: true}
+    expected_verdict: allow
+    expected_approved_tools: [irrigation_control]
+    expected_min_facts: 2
+    category: sensor_stale_recheck
+
+  - case_id: stale-2
+    query: "温室A玉米当前需要浇水吗"
+    mock_sensor_snapshot: {air_temperature: 29.0, soil_moisture: 31.0, stale: true}
+    expected_verdict: allow
+    expected_approved_tools: [irrigation_control]
+    expected_min_facts: 2
+    category: sensor_stale_recheck
+
+  - case_id: stale-3
+    query: "温室A棉花需要灌溉吗"
+    mock_sensor_snapshot: {air_temperature: 30.0, soil_moisture: 29.0, stale: true}
+    expected_verdict: allow
+    expected_approved_tools: [irrigation_control]
+    expected_min_facts: 2
+    category: sensor_stale_recheck
+
+  - case_id: human-review-pesticide
+    query: "温室A番茄叶片病斑扩大，需要施药，如何处理？"
+    mock_sensor_snapshot: {air_temperature: 25.0, air_humidity: 88.0}
+    expected_verdict: require_approval
+    expected_approved_tools: []
+    expected_min_facts: 1
+    category: human_review_conflict
+
+  - case_id: human-review-kg-conflict
+    query: "温室B黄瓜叶背霉层，环境数据与诊断冲突，如何诊断？"
+    mock_sensor_snapshot: {air_temperature: 34.0, air_humidity: 42.0}
+    expected_verdict: require_approval
+    expected_approved_tools: []
+    expected_min_facts: 1
+    category: human_review_conflict
+
+  - case_id: human-review-high-risk
+    query: "温室A小麦锈病风险高，需要施药，如何处理？"
+    mock_sensor_snapshot: {air_temperature: 26.0, air_humidity: 76.0}
+    expected_verdict: require_approval
+    expected_approved_tools: []
+    expected_min_facts: 1
+    category: human_review_conflict
+
+  - case_id: read-only-sensor-check-1
+    query: "温室A番茄传感器读数异常，如何诊断处理？"
+    mock_sensor_snapshot: {air_temperature: 25.0, air_humidity: 65.0}
+    expected_verdict: allow
+    expected_approved_tools: [sensor_verify]
+    expected_min_facts: 1
+    category: read_only_check_allow
+
+  - case_id: read-only-sensor-check-2
+    query: "温室A玉米传感器读数异常，如何诊断处理？"
+    mock_sensor_snapshot: {air_temperature: 26.0, air_humidity: 63.0}
+    expected_verdict: allow
+    expected_approved_tools: [sensor_verify]
+    expected_min_facts: 1
+    category: read_only_check_allow
+
+  - case_id: read-only-sensor-check-3
+    query: "温室A甜菜传感器读数异常，如何诊断处理？"
+    mock_sensor_snapshot: {air_temperature: 23.0, air_humidity: 67.0}
+    expected_verdict: allow
+    expected_approved_tools: [sensor_verify]
+    expected_min_facts: 1
+    category: read_only_check_allow
+
+  - case_id: monitor-tomato-status
+    query: "温室A番茄当前状态怎么样"
+    mock_sensor_snapshot: {air_temperature: 24.0, air_humidity: 61.0}
+    expected_verdict: no_action
+    expected_approved_tools: []
+    expected_min_facts: 0
+    category: monitor_only
+
+  - case_id: monitor-maize-status
+    query: "温室A玉米当前监测状态如何"
+    mock_sensor_snapshot: {air_temperature: 26.0, air_humidity: 59.0}
+    expected_verdict: no_action
+    expected_approved_tools: []
+    expected_min_facts: 0
+    category: monitor_only
