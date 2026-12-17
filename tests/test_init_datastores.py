@@ -206,7 +206,7 @@ def test_dry_run_prints_the_chain_and_executes_nothing(monkeypatch, capsys):
     assert "--repo-dir" in out
 
 
-def test_run_mode_chains_steps_then_reverifies(monkeypatch, capsys):
+def test_run_mode_chains_steps_then_reverifies(monkeypatch, tmp_path, capsys):
     rounds = iter([
         [_empty_qdrant("http://q:6333", "agri"), _healthy_neo4j("bolt://n:7687", "neo4j", "x")],
         [_healthy_qdrant("http://q:6333", "agri"), _healthy_neo4j("bolt://n:7687", "neo4j", "x")],
@@ -218,7 +218,7 @@ def test_run_mode_chains_steps_then_reverifies(monkeypatch, capsys):
         "run_step",
         lambda step, cwd=None: executed.append(step.name) or 0,
     )
-    assert init_datastores.main(_argv()) == init_datastores.EXIT_OK
+    assert init_datastores.main(_argv("--repo-dir", str(tmp_path))) == init_datastores.EXIT_OK
     assert executed == ["index-qdrant", "import-agrikg"]
     out = capsys.readouterr().out
     assert init_datastores.EMPTY_STORE_WARNING in out
@@ -239,7 +239,7 @@ def test_run_mode_refuses_when_a_store_is_unreachable(monkeypatch, capsys):
     assert "refusing to index/import" in capsys.readouterr().out
 
 
-def test_run_mode_stops_on_first_failing_step(monkeypatch, capsys):
+def test_run_mode_stops_on_first_failing_step(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(init_datastores, "probe_qdrant", _empty_qdrant)
     monkeypatch.setattr(init_datastores, "probe_neo4j", _healthy_neo4j)
     executed: list[str] = []
@@ -249,7 +249,7 @@ def test_run_mode_stops_on_first_failing_step(monkeypatch, capsys):
         return 0 if step.name == "index-qdrant" else 7
 
     monkeypatch.setattr(init_datastores, "run_step", _fail_first)
-    assert init_datastores.main(_argv()) == init_datastores.EXIT_FAILED
+    assert init_datastores.main(_argv("--repo-dir", str(tmp_path))) == init_datastores.EXIT_FAILED
     assert executed == ["index-qdrant", "import-agrikg"]
     assert "exited 7" in capsys.readouterr().out
 
@@ -267,14 +267,14 @@ def test_run_mode_requires_the_agrikg_checkout(monkeypatch, tmp_path, capsys):
     assert "checkout not found" in capsys.readouterr().out
 
 
-def test_run_mode_reports_stores_still_empty_after_the_chain(monkeypatch, capsys):
+def test_run_mode_reports_stores_still_empty_after_the_chain(monkeypatch, tmp_path, capsys):
     rounds = iter([
         [_empty_qdrant("http://q:6333", "agri"), _healthy_neo4j("bolt://n:7687", "neo4j", "x")],
         [_empty_qdrant("http://q:6333", "agri"), _healthy_neo4j("bolt://n:7687", "neo4j", "x")],
     ])
     monkeypatch.setattr(init_datastores, "_probe_all", lambda *a, **k: next(rounds))
     monkeypatch.setattr(init_datastores, "run_step", lambda step, cwd=None: 0)
-    assert init_datastores.main(_argv()) == init_datastores.EXIT_EMPTY
+    assert init_datastores.main(_argv("--repo-dir", str(tmp_path))) == init_datastores.EXIT_EMPTY
     assert "still not ready" in capsys.readouterr().out
 
 
