@@ -14,7 +14,15 @@ from dataclasses import fields as dataclass_fields
 import pytest
 
 from acis.agents.judge_agent import JudgeAgent  # noqa: E402
-from acis.core.types import AgentOutput, DebateResult, DecisionOutput, RequestContext  # noqa: E402
+from acis.core.types import (  # noqa: E402
+    AgentOutput,
+    DebateResult,
+    DecisionOutput,
+    FactCode,
+    FactStatus,
+    RequestContext,
+    StructuredFact,
+)
 from acis.utils.omission import (  # noqa: E402
     CONFIDENCE_FLOOR,
     PENALTY_MAX,
@@ -93,7 +101,32 @@ def _debate():
 
 
 def _expert(claim, confidence=0.7):
-    return AgentOutput(layer="专家层", agent="病理Agent", claim=claim, confidence=confidence)
+    names = [part.strip() for part in claim.split(",") if part.strip()]
+    facts = [
+        StructuredFact(
+            fact_id=f"pathology:{name}",
+            code=(
+                FactCode.PATHOLOGY_PRIMARY_DIAGNOSIS
+                if index == 0
+                else FactCode.PATHOLOGY_ALTERNATIVE_CANDIDATE
+            ),
+            source="pathology_agent",
+            subject="gh1",
+            status=(
+                FactStatus.CONFIRMED if index == 0 else FactStatus.SUSPECTED
+            ),
+            value=name,
+            confidence=confidence,
+        )
+        for index, name in enumerate(names)
+    ]
+    return AgentOutput(
+        layer="专家层",
+        agent="病理Agent",
+        claim=claim,
+        confidence=confidence,
+        facts=facts,
+    )
 
 
 def _kg(diseases):
@@ -198,6 +231,7 @@ def test_backward_compatibility(judge):
         "summary", "decision", "confidence", "risk_level", "action_plan",
         "debate", "traces", "judge_mode", "need_human_review",
         "reasoning_trace", "judge_analysis", "decision_id", "token_usage",
+        "facts",
     }
     assert {f.name for f in dataclass_fields(DecisionOutput)} == expected
     out = AgentOutput(

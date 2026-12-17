@@ -8,7 +8,14 @@ from typing import ClassVar
 
 import pytest
 
-from acis.core.types import AgentOutput, DebateResult, RequestContext
+from acis.core.types import (
+    AgentOutput,
+    DebateResult,
+    FactCode,
+    FactStatus,
+    RequestContext,
+    StructuredFact,
+)
 from acis.utils.judge_runtime import (
     classify_failure,
     redact_error_detail,
@@ -84,9 +91,10 @@ class _FakeClient:
         type(self).last_init = dict(kwargs)
         self.chat = type("Chat", (), {})()
         self.chat.completions = _Completions(
-            '{"final_diagnosis":"叶霉病","final_confidence":0.76,'
-            '"risk_level":"medium","summary":"需要复核",'
-            '"action_plan":["降低湿度"],"reasoning_trace":"证据一致"}'
+            '{"status":"selected","selected_hypothesis_id":"叶霉病",'
+            '"recommended_actions":["spray"],"risk_level":"medium",'
+            '"supporting_fact_ids":["pathology:leaf-mold"],'
+            '"explanation":"证据一致"}'
         )
         type(self).last_completions = self.chat.completions
 
@@ -114,6 +122,17 @@ def _run(
             agent="病理Agent",
             claim="叶霉病",
             confidence=0.7,
+            facts=[
+                StructuredFact(
+                    fact_id="pathology:leaf-mold",
+                    code=FactCode.PATHOLOGY_PRIMARY_DIAGNOSIS,
+                    source="pathology_agent",
+                    subject="A",
+                    status=FactStatus.CONFIRMED,
+                    value="叶霉病",
+                    confidence=0.7,
+                )
+            ],
         )
     ]
     debate = DebateResult([], [], [], "medium", {})
@@ -133,8 +152,8 @@ def test_judge_success_records_safe_runtime_metadata(
     decision = _run(monkeypatch)
 
     assert decision.judge_mode == "deepseek"
-    assert decision.decision == "叶霉病"
-    assert decision.judge_analysis["confidence_design"]["self_report"] == 0.76
+    assert decision.decision == "病理判断首选：叶霉病"
+    assert decision.judge_analysis["confidence_design"]["model_self_report"] is None
     assert 0.05 <= decision.confidence <= 0.95
     runtime = decision.judge_analysis["judge_runtime"]
     assert runtime["outcome"] == "success"
@@ -210,7 +229,12 @@ def test_malformed_response_falls_back_as_response_format_error(
     decision = _run(monkeypatch, client_type=_MalformedClient)
     runtime = decision.judge_analysis["judge_runtime"]
     assert decision.judge_mode == "rules"
-    assert runtime["fallback_reason_code"] == "response_format_error"
+    assert runtime["fallback_reason_code"] == "llm_validation_failed"
+    assert any(
+        fact.code == FactCode.HUMAN_REVIEW_REQUIRED
+        and fact.source == "llm_validator"
+        for fact in decision.facts
+    )
 
 
 @pytest.mark.parametrize(
@@ -263,12 +287,12 @@ def test_judge_structured_success_through_real_openai_sdk(
                     "message": {
                         "role": "assistant",
                         "content": (
-                            '{"final_diagnosis":"番茄叶霉病",'
-                            '"final_confidence":0.81,'
+                            '{"status":"selected",'
+                            '"selected_hypothesis_id":"叶霉病",'
+                            '"recommended_actions":["spray"],'
                             '"risk_level":"medium",'
-                            '"summary":"结构化成功",'
-                            '"action_plan":["通风"],'
-                            '"reasoning_trace":"叶背霉层"}'
+                            '"supporting_fact_ids":["pathology:leaf-mold"],'
+                            '"explanation":"结构化成功"}'
                         ),
                     },
                 }],
@@ -288,8 +312,8 @@ def test_judge_structured_success_through_real_openai_sdk(
 
     decision = _run(monkeypatch, client_type=sdk_factory)
     assert decision.judge_mode == "deepseek"
-    assert decision.decision == "番茄叶霉病"
-    assert decision.judge_analysis["confidence_design"]["self_report"] == 0.81
+    assert decision.decision == "病理判断首选：叶霉病"
+    assert decision.judge_analysis["confidence_design"]["model_self_report"] is None
     assert 0.05 <= decision.confidence <= 0.95
     assert decision.token_usage == {
         "judge_prompt_tokens": 20,

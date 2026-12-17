@@ -15,7 +15,17 @@ import acis.knowledge.storage.db as storage_db
 from acis.agents.judge_agent import JudgeResponseFormatError
 from acis.agents.vision_agent import VisionAgent
 from acis.core.orchestrator import AgentOrchestrator, _decision_payload, build_context
-from acis.core.types import AgentOutput, DebateResult, DecisionOutput, RequestContext
+from acis.core.types import (
+    ActionCode,
+    AgentOutput,
+    DebateResult,
+    DecisionOutput,
+    FactCode,
+    FactSeverity,
+    FactStatus,
+    RequestContext,
+    StructuredFact,
+)
 from acis.observability.trace import STAGE_ORDER, export_trace_json, trace_to_dict
 from acis.reasoning.debate.critic import CriticEngine
 
@@ -177,24 +187,90 @@ def test_vision_agent_reports_visual_error(monkeypatch):
 
 
 def test_critic_rule_validation_contract():
+    def fact(
+        code,
+        *,
+        status,
+        severity=FactSeverity.INFO,
+        action=None,
+        value=None,
+        source="test",
+    ):
+        return StructuredFact(
+            fact_id=f"test:{code.value}:{action.value if action else 'none'}",
+            code=code,
+            source=source,
+            subject="gh-a",
+            status=status,
+            severity=severity,
+            recommended_action=action,
+            value=value,
+        )
+
     outputs = [
         AgentOutput(
-            layer="感知层", agent="传感器Agent", claim="传感器读数整体正常", confidence=0.65,
-            evidence={"reading": {"readings": {"air_humidity": 90.0}}},
+            layer="感知层",
+            agent="传感器Agent",
+            claim="传感器读数整体正常",
+            confidence=0.65,
+            facts=[
+                fact(
+                    FactCode.ENV_HUMIDITY_HIGH,
+                    status=FactStatus.ABNORMAL,
+                    severity=FactSeverity.WARNING,
+                    value=90.0,
+                )
+            ],
         ),
         AgentOutput(
-            layer="专家层", agent="病理Agent", claim="病理判断首选：番茄叶霉病", confidence=0.85,
+            layer="专家层",
+            agent="病理Agent",
+            claim="病理判断首选：番茄叶霉病",
+            confidence=0.85,
+            facts=[
+                fact(
+                    FactCode.PATHOLOGY_PRIMARY_DIAGNOSIS,
+                    status=FactStatus.CONFIRMED,
+                    severity=FactSeverity.WARNING,
+                    value="番茄叶霉病",
+                )
+            ],
         ),
         AgentOutput(
-            layer="专家层", agent="气象Agent", claim="气象条件支持灌溉", confidence=0.72,
+            layer="专家层",
+            agent="气象Agent",
+            claim="模拟展示文本",
+            confidence=0.72,
+            facts=[
+                fact(
+                    FactCode.ACTION_RECOMMENDED,
+                    status=FactStatus.SUSPECTED,
+                    action=ActionCode.IRRIGATION,
+                    source="meteorology_agent",
+                )
+            ],
         ),
         AgentOutput(
-            layer="专家层", agent="栽培Agent", claim="已生成栽培管理建议", confidence=0.68,
-            warnings=["棚内湿度偏高，注意通风"],
+            layer="专家层",
+            agent="栽培Agent",
+            claim="REDACTED",
+            confidence=0.68,
+            facts=[fact(FactCode.ENV_HUMIDITY_HIGH, status=FactStatus.ABNORMAL)],
         ),
     ]
     debate = DebateResult(
-        consensus=[], conflicts=["灌溉与病害风险冲突"], missing_evidence=[], risk_level="medium"
+        consensus=[],
+        conflicts=["灌溉与病害风险冲突"],
+        missing_evidence=[],
+        risk_level="medium",
+        facts=[
+            fact(
+                FactCode.DEBATE_CONFLICT_DETECTED,
+                status=FactStatus.CONFLICT,
+                severity=FactSeverity.WARNING,
+                value="irrigation_vs_high_humidity",
+            )
+        ],
     )
     refined, resolved = CriticEngine(use_llm=False).run(build_context(QUERY), outputs, debate)
 

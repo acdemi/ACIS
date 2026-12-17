@@ -113,9 +113,17 @@ def _serialize_tool_result(
 ) -> dict[str, Any]:
     if result is None:
         return {"enabled": False}
+    requests: list[dict[str, Any]] = []
+    for request in result.requests:
+        if dataclasses.is_dataclass(request):
+            requests.append(dataclasses.asdict(request))
+        elif hasattr(request, "model_dump"):
+            requests.append(request.model_dump(mode="json"))
+        else:
+            requests.append(dict(request))
     payload: dict[str, Any] = {
         "enabled": True,
-        "requests": [dataclasses.asdict(request) for request in result.requests],
+        "requests": requests,
         "unresolved": list(result.unresolved),
     }
     serialized = _serialize_execution(execution)

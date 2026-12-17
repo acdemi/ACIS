@@ -1,15 +1,16 @@
-"""Tool Executor — executes the ToolRequests produced by the ToolRouter.
+"""Tool Executor — executes only requests admitted by :class:`PolicyEngine`.
 
-The Router (:mod:`acis.reasoning.tool_router.router`) only resolves an
-``ExecutionPlan`` into requests; this module is the execution layer
-(RFC-005 ``Planner -> Tool Router -> Executor``). Safety defaults:
+The Executor accepts a :class:`PolicyDecision`, never a Router preview or a
+raw list of requests. Safety invariants:
 
+* any verdict other than ``ALLOW`` raises ``PolicyViolationError``;
 * ``dry_run=True`` — every request is short-circuited with
   ``fallback_reason_code="dry_run_blocked"``; no handler is called.
 * an unregistered tool yields ``status="skipped"`` + ``tool_not_registered``
-  instead of raising;
-* a handler exception is isolated to its own result (``status="failed"`` +
-  ``execution_error``), so the remaining tools still run.
+  and stops the batch;
+* a handler exception yields ``status="failed"`` + ``execution_error`` and
+  stops the batch (``fail_fast``), so later actions never run after a failed
+  prerequisite.
 
 Every default handler is a deterministic simulation and says so in its output
 (``"source": "simulated"``); nothing here talks to real devices.
@@ -22,7 +23,12 @@ from dataclasses import dataclass, field
 from time import perf_counter
 from typing import Any, Literal
 
-from acis.reasoning.tool_router.types import ToolRequest
+from acis.policy.models import (
+    PolicyDecision,
+    PolicyVerdict,
+    PolicyViolationError,
+    ToolRequest,
+)
 
 ToolStatus = Literal["executed", "dry_run", "failed", "skipped"]
 ToolHandler = Callable[[ToolRequest], Any]
@@ -38,6 +44,7 @@ DEFAULT_HANDLERS: tuple[str, ...] = (
     "irrigation_control",
     "sensor_verify",
     "human_review",
+    "ventilation_control",
 )
 
 _MAX_ERROR_CHARS = 300
@@ -92,21 +99,37 @@ class ToolRegistry:
 
 
 class ToolExecutor:
-    """Execute tool requests one by one, isolating failures per tool."""
+    """Execute only policy-approved requests, stopping on the first failure."""
 
     def __init__(self, registry: ToolRegistry | None = None, *, dry_run: bool = True):
         self.registry = registry if registry is not None else default_registry()
         self.dry_run = dry_run
 
-    def execute(self, request: ToolRequest) -> ToolExecutionResult:
-        started = perf_counter()
-        if self.dry_run:
-            return ToolExecutionResult(
-                tool_name=request.tool_name,
-                status="dry_run",
-                fallback_reason_code=REASON_DRY_RUN_BLOCKED,
-                duration_ms=(perf_counter() - started) * 1000,
+    def execute(self, decision: PolicyDecision) -> list[ToolExecutionResult]:
+        if not isinstance(decision, PolicyDecision) or decision.verdict != PolicyVerdict.ALLOW:
+            raise PolicyViolationError(
+                "ToolExecutor requires an ALLOW PolicyDecision"
             )
+        if self.dry_run:
+            return [
+                ToolExecutionResult(
+                    tool_name=request.tool_name,
+                    status="dry_run",
+                    fallback_reason_code=REASON_DRY_RUN_BLOCKED,
+                )
+                for request in decision.approved_requests
+            ]
+
+        results: list[ToolExecutionResult] = []
+        for request in decision.approved_requests:
+            result = self._execute_request(request)
+            results.append(result)
+            if result.status != "executed":
+                break
+        return results
+
+    def _execute_request(self, request: ToolRequest) -> ToolExecutionResult:
+        started = perf_counter()
         handler = self.registry.get(request.tool_name)
         if handler is None:
             return ToolExecutionResult(
@@ -136,9 +159,9 @@ class ToolExecutor:
             duration_ms=(perf_counter() - started) * 1000,
         )
 
-    def execute_all(self, requests: list[ToolRequest]) -> list[ToolExecutionResult]:
-        """Execute in request order; one tool's failure never stops the rest."""
-        return [self.execute(request) for request in requests]
+    def execute_all(self, decision: PolicyDecision) -> list[ToolExecutionResult]:
+        """Compatibility alias for callers that used the old batch name."""
+        return self.execute(decision)
 
 
 def _sensor_verify_handler(request: ToolRequest) -> dict[str, Any]:
@@ -186,12 +209,22 @@ def _human_review_handler(request: ToolRequest) -> dict[str, Any]:
     }
 
 
+def _ventilation_control_handler(request: ToolRequest) -> dict[str, Any]:
+    return {
+        "mode": request.parameters.get("mode", "auto"),
+        "status": "queued",
+        "source": "simulated",
+        "real": False,
+    }
+
+
 _DEFAULT_HANDLER_MAP: dict[str, ToolHandler] = {
     "sensor_verify": _sensor_verify_handler,
     "image_capture": _image_capture_handler,
     "spray_workorder": _spray_workorder_handler,
     "irrigation_control": _irrigation_control_handler,
     "human_review": _human_review_handler,
+    "ventilation_control": _ventilation_control_handler,
 }
 
 

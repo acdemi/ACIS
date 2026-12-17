@@ -1,11 +1,9 @@
 """Critic / 反驳轮次：debate → critic → judge 流程中的二次裁决。
 
-冲突时执行"反驳"：识别对立双方、衡量证据、对较弱方降权并记录裁决。两种模式：
-- 规则模式（默认，确定性）：依据传感器读数 + 症状强度判定灌溉 vs 病害/湿度风险等。
-- LLM 模式（``use_llm=True``）：用 DeepSeek 对冲突做多轮结构化反驳裁决，每轮输出
-  winner/loser/resolution/adjustments 并据此调整置信度；若该轮 ``escalate=true`` 且未达
-  ``max_rounds``，则带上一轮结论再裁决一轮，最终仍无法判定才升级人工复核。无 key 或调用
-  失败时自动回退规则模式。
+冲突处理采用确定性优先：
+- 规则模式（默认）依据结构化事实解决已知冲突。
+- 可选 LLM 模式只能从程序提供的冲突 ID 与事实 ID 白名单中选择；非法输出、
+  编造 ID 或动作建议会被确定性校验器拒绝并升级人工复核。
 
 无冲突时为空操作，冲突-free 的运行行为完全不变。结果写入 ``DebateResult.critic``，
 Judge 据此调整融合与人工复核标记，``format_decision`` 透出【Critic 反驳轮次】。
@@ -18,22 +16,20 @@ import os
 from dataclasses import replace
 from typing import Any
 
-HIGH_HUMIDITY = 80.0
-LOW_HUMIDITY = 55.0
-DISEASE_CLAIM_PREFIX = "病理判断首选："
-DISEASE_INSUFFICIENT = "病理证据不足"
-
-
-def _sensor_humidity(outputs: list[Any]) -> float | None:
-    sensor = next((o for o in outputs if o.agent == "传感器Agent"), None)
-    if sensor is None:
-        return None
-    readings = sensor.evidence.get("reading", {}).get("readings", {})
-    value = readings.get("air_humidity")
-    try:
-        return float(value) if value is not None else None
-    except (TypeError, ValueError):
-        return None
+from acis.core.facts import FactView
+from acis.core.types import (
+    ActionCode,
+    FactCode,
+    FactStatus,
+    StructuredFact,
+)
+from acis.reasoning.llm_validator import (
+    CandidateSelectionStatus,
+    ConstrainedCriticOutput,
+    LLMOutputRejected,
+    human_review_fact_for_validation_error,
+    validate_critic_output,
+)
 
 
 def _sensor_readings(outputs: list[Any]) -> dict[str, float]:
@@ -72,7 +68,11 @@ class CriticEngine:
         outputs: list[Any],
         debate: Any,
     ) -> tuple[list[Any], Any]:
-        if not debate.conflicts:
+        has_structured_conflict = any(
+            fact.code == FactCode.DEBATE_CONFLICT_DETECTED
+            for fact in (getattr(debate, "facts", None) or ())
+        )
+        if not has_structured_conflict:
             if self.use_llm:
                 return outputs, replace(
                     debate,
@@ -100,13 +100,30 @@ class CriticEngine:
 
                 refined, debate2 = self._rules_resolve(context, outputs, debate)
                 detail = redact_error_detail(exc, api_key=os.environ.get("DEEPSEEK_API_KEY", ""))
+                fallback_reason = (
+                    "llm_validation_failed"
+                    if isinstance(exc, LLMOutputRejected)
+                    else classify_failure(exc)
+                )
+                if isinstance(exc, LLMOutputRejected):
+                    subject = getattr(context, "greenhouse_id", None) if context else None
+                    debate2 = replace(
+                        debate2,
+                        facts=[
+                            *debate2.facts,
+                            human_review_fact_for_validation_error(
+                                subject=subject,
+                                errors=exc.errors,
+                            ),
+                        ],
+                    )
                 return refined, replace(
                     debate2,
                     critic={
                         **debate2.critic,
                         "requested_mode": "llm",
                         "outcome": "fallback",
-                        "fallback_reason_code": classify_failure(exc),
+                        "fallback_reason_code": fallback_reason,
                         "error_type": type(exc).__name__,
                         "llm_error": detail,
                     },
@@ -120,30 +137,45 @@ class CriticEngine:
 
     def _rules_resolve(self, context: Any, outputs: list[Any], debate: Any) -> tuple[list[Any], Any]:
         meteorology = _agent(outputs, "气象Agent")
-        pathology = _agent(outputs, "病理Agent")
-        cultivation = _agent(outputs, "栽培Agent")
-
-        irrigation_on = bool(meteorology and "支持灌溉" in meteorology.claim)
-        high_hum_warning = any(
-            "湿度偏高" in w for w in (cultivation.warnings if cultivation else [])
+        view = FactView.combine(*(output.facts for output in outputs), debate.facts)
+        irrigation_fact = next(
+            (
+                fact
+                for fact in view.filter(
+                    FactCode.ACTION_RECOMMENDED, source="meteorology_agent"
+                )
+                if fact.recommended_action == ActionCode.IRRIGATION
+            ),
+            None,
         )
-        disease_claimed = bool(
-            pathology
-            and DISEASE_CLAIM_PREFIX in pathology.claim
-            and DISEASE_INSUFFICIENT not in pathology.claim
+        disease_fact = view.first(
+            FactCode.PATHOLOGY_PRIMARY_DIAGNOSIS, status=FactStatus.CONFIRMED
         )
-        humidity = _sensor_humidity(outputs)
-        high_humidity = humidity is not None and humidity > HIGH_HUMIDITY
+        high_humidity_fact = view.first(
+            FactCode.ENV_HUMIDITY_HIGH, status=FactStatus.ABNORMAL
+        )
+        low_humidity_fact = view.first(
+            FactCode.ENV_HUMIDITY_LOW, status=FactStatus.ABNORMAL
+        )
+        irrigation_on = irrigation_fact is not None
+        disease_claimed = disease_fact is not None
         intent = getattr(context, "intent", "") if context else ""
         irrigation_conflict = irrigation_on and (
-            high_hum_warning or high_humidity or (disease_claimed and intent == "irrigate")
+            high_humidity_fact is not None or (disease_claimed and intent == "irrigate")
         )
         if irrigation_conflict:
             return self._resolve_irrigation_vs_risk(
-                outputs, debate, meteorology, pathology, humidity, high_hum_warning, disease_claimed
+                context,
+                outputs,
+                debate,
+                meteorology,
+                high_humidity_fact,
+                disease_fact,
             )
-        if disease_claimed and humidity is not None and humidity < LOW_HUMIDITY:
-            return self._resolve_disease_vs_env(outputs, debate, pathology, humidity)
+        if disease_claimed and low_humidity_fact is not None:
+            return self._resolve_disease_vs_env(
+                context, outputs, debate, disease_fact, low_humidity_fact
+            )
 
         critic = {
             "triggered": True,
@@ -157,23 +189,19 @@ class CriticEngine:
 
     @staticmethod
     def _resolve_irrigation_vs_risk(
+        context: Any,
         outputs: list[Any],
         debate: Any,
         meteorology: Any,
-        pathology: Any,
-        humidity: float | None,
-        high_hum_warning: bool,
-        disease_claimed: bool,
+        high_humidity_fact: StructuredFact | None,
+        disease_fact: StructuredFact | None,
     ) -> tuple[list[Any], Any]:
-        high_humidity = humidity is not None and humidity > HIGH_HUMIDITY
         reason_parts: list[str] = []
-        if disease_claimed and pathology is not None:
-            disease_name = pathology.claim.replace(DISEASE_CLAIM_PREFIX, "")
+        if disease_fact is not None:
+            disease_name = str(disease_fact.value or "")
             reason_parts.append(f"病理已诊断{disease_name}")
-        if high_humidity:
-            reason_parts.append(f"棚内湿度{humidity}%偏高")
-        if high_hum_warning:
-            reason_parts.append("栽培Agent已预警湿度偏高")
+        if high_humidity_fact is not None:
+            reason_parts.append(f"棚内湿度{high_humidity_fact.value}%偏高")
         reason = "；".join(reason_parts) or "病害/湿度风险优先"
 
         original_conf = float(meteorology.confidence) if meteorology else 0.72
@@ -205,17 +233,37 @@ class CriticEngine:
             "escalate": False,
         }
         new_consensus = list(debate.consensus) + [critic["resolution"]]
-        return refined, replace(debate, consensus=new_consensus, critic=critic)
+        return refined, replace(
+            debate,
+            consensus=new_consensus,
+            critic=critic,
+            facts=[
+                *debate.facts,
+                CriticEngine._resolved_fact(
+                    context,
+                    debate,
+                    conflict_type="irrigation_vs_disease_risk",
+                ),
+            ],
+        )
 
     @staticmethod
     def _resolve_disease_vs_env(
-        outputs: list[Any], debate: Any, pathology: Any, humidity: float
+        context: Any,
+        outputs: list[Any],
+        debate: Any,
+        disease_fact: StructuredFact,
+        low_humidity_fact: StructuredFact,
     ) -> tuple[list[Any], Any]:
         """高湿型病害 vs 低湿环境：环境不支持该病害高发，降权病理诊断并建议复核。"""
-        disease_name = pathology.claim.replace(DISEASE_CLAIM_PREFIX, "").strip()
-        original_conf = float(pathology.confidence)
+        disease_name = str(disease_fact.value or "")
+        pathology = _agent(outputs, "病理Agent")
+        original_conf = float(pathology.confidence) if pathology else disease_fact.confidence
         new_conf = max(0.15, round(original_conf * 0.55, 2))
-        reason = f"当前空气湿度{humidity}%偏低，不支持{disease_name}等高湿型病害高发，病理诊断降权"
+        reason = (
+            f"当前空气湿度{low_humidity_fact.value}%偏低，"
+            f"不支持{disease_name}等高湿型病害高发，病理诊断降权"
+        )
         refined: list[Any] = []
         for output in outputs:
             if output.agent == "病理Agent":
@@ -241,7 +289,37 @@ class CriticEngine:
             "escalate": False,
         }
         new_consensus = list(debate.consensus) + [critic["resolution"]]
-        return refined, replace(debate, consensus=new_consensus, critic=critic)
+        return refined, replace(
+            debate,
+            consensus=new_consensus,
+            critic=critic,
+            facts=[
+                *debate.facts,
+                CriticEngine._resolved_fact(
+                    context,
+                    debate,
+                    conflict_type="disease_vs_low_humidity",
+                ),
+            ],
+        )
+
+    @staticmethod
+    def _resolved_fact(context: Any, debate: Any, *, conflict_type: str) -> StructuredFact:
+        subject = getattr(context, "greenhouse_id", None) if context else None
+        conflict_facts = [
+            fact
+            for fact in debate.facts
+            if fact.code == FactCode.DEBATE_CONFLICT_DETECTED
+        ]
+        return StructuredFact(
+            fact_id=f"critic:{subject or 'global'}:{FactCode.DEBATE_CONFLICT_RESOLVED.value}:{conflict_type}",
+            code=FactCode.DEBATE_CONFLICT_RESOLVED,
+            source="critic",
+            subject=subject,
+            status=FactStatus.CONFIRMED,
+            value=conflict_type,
+            evidence_refs=tuple(fact.fact_id for fact in conflict_facts),
+        )
 
     # ------------------------------------------------------------------
     # LLM 多轮模式（DeepSeek 结构化反驳）
@@ -255,7 +333,7 @@ class CriticEngine:
     ) -> tuple[list[Any], Any] | None:
         api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
         if not api_key:
-            return None  # 无 key → 交由 run() 回退规则
+            return None
 
         from openai import OpenAI
 
@@ -263,180 +341,185 @@ class CriticEngine:
             api_key=api_key,
             base_url=os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
         )
-        model = os.environ.get("AGRI_AI_CRITIC_MODEL") or os.environ.get("DEEPSEEK_MODEL", "deepseek-chat")
-
-        current_outputs = outputs
-        rounds_log: list[dict[str, Any]] = []
-        final_critic: dict[str, Any] = {}
-        last_verdict: dict[str, Any] = {}
-        round_num = 0
-
-        for round_num in range(1, self.max_rounds + 1):
-            verdict = self._llm_call(client, model, context, current_outputs, debate, round_num, last_verdict)
-            current_outputs, critic = self._apply_verdict(current_outputs, verdict, model, round_num)
-            rounds_log.append(
-                {
-                    "round": round_num,
-                    "winner": verdict.get("winner"),
-                    "loser": verdict.get("loser"),
-                    "resolution": verdict.get("resolution"),
-                    "escalate": verdict.get("escalate"),
-                    "down_weighted": critic.get("down_weighted"),
-                }
-            )
-            final_critic = critic
-            last_verdict = verdict
-            if not verdict.get("escalate"):
-                break  # 该轮已裁定，无需再反驳
-
-        final_critic = {
-            **final_critic,
-            "triggered": True,
-            "rounds": round_num,
-            "mode": "llm",
-            "outcome": "success",
-            "model": model,
-            "conflict_type": "llm_rebuttal",
-            "rounds_log": rounds_log,
-        }
-        resolution = final_critic.get("resolution", "")
-        new_consensus = list(debate.consensus) + ([resolution] if resolution else [])
-        return current_outputs, replace(debate, consensus=new_consensus, critic=final_critic)
+        model = os.environ.get("AGRI_AI_CRITIC_MODEL") or os.environ.get(
+            "DEEPSEEK_MODEL", "deepseek-chat"
+        )
+        conflict_facts = tuple(
+            fact
+            for fact in debate.facts
+            if fact.code == FactCode.DEBATE_CONFLICT_DETECTED
+        )
+        fact_ids = frozenset(
+            fact.fact_id
+            for output in outputs
+            for fact in output.facts
+        )
+        allowed_conflict_ids = frozenset(fact.fact_id for fact in conflict_facts)
+        payload = self._build_rebuttal_payload(
+            context,
+            outputs,
+            debate,
+            allowed_conflict_ids=allowed_conflict_ids,
+            allowed_fact_ids=fact_ids,
+        )
+        raw = self._llm_call(client, model, payload)
+        validation = validate_critic_output(
+            raw,
+            allowed_conflict_ids=allowed_conflict_ids,
+            allowed_fact_ids=fact_ids,
+        )
+        if not validation.valid:
+            raise LLMOutputRejected(validation.errors)
+        assert isinstance(validation.value, ConstrainedCriticOutput)
+        return self._apply_constrained_output(
+            context,
+            outputs,
+            debate,
+            validation.value,
+            model=model,
+        )
 
     def _llm_call(
         self,
         client: Any,
         model: str,
-        context: Any,
-        outputs: list[Any],
-        debate: Any,
-        round_num: int,
-        prev_verdict: dict[str, Any],
-    ) -> dict[str, Any]:
-        payload = self._build_rebuttal_payload(context, outputs, debate, round_num, prev_verdict)
+        payload: dict[str, Any],
+    ) -> str:
         response = client.chat.completions.create(
             model=model,
             messages=[
-                {"role": "system", "content": self._rebuttal_system_prompt(round_num)},
+                {"role": "system", "content": self._rebuttal_system_prompt()},
                 {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
             ],
             temperature=0.1,
             response_format={"type": "json_object"},
         )
-        raw = response.choices[0].message.content or "{}"
-        return json.loads(raw)
+        return response.choices[0].message.content or ""
 
     @staticmethod
     def _build_rebuttal_payload(
         context: Any,
         outputs: list[Any],
         debate: Any,
-        round_num: int = 1,
-        prev_verdict: dict[str, Any] | None = None,
+        *,
+        allowed_conflict_ids: frozenset[str],
+        allowed_fact_ids: frozenset[str],
     ) -> dict[str, Any]:
-        payload: dict[str, Any] = {
+        return {
             "现场": {
                 "作物": getattr(context, "crop", ""),
                 "温室": getattr(context, "greenhouse_id", ""),
                 "意图": getattr(context, "intent", ""),
-                "症状/问题": getattr(context, "query", ""),
                 "传感器读数": _sensor_readings(outputs),
             },
-            "debate冲突": list(debate.conflicts),
-            "专家意见": [
+            "允许冲突ID": sorted(allowed_conflict_ids),
+            "允许事实ID": sorted(allowed_fact_ids),
+            "冲突事实": [
                 {
-                    "agent": o.agent,
-                    "claim": o.claim,
-                    "confidence": o.confidence,
-                    "warnings": list(o.warnings),
+                    "conflict_id": fact.fact_id,
+                    "conflict_type": fact.value,
                 }
-                for o in outputs
-                if o.layer == "专家层"
+                for fact in debate.facts
+                if fact.code == FactCode.DEBATE_CONFLICT_DETECTED
             ],
-            "当前轮次": round_num,
+            "候选事实": [
+                {
+                    "fact_id": fact.fact_id,
+                    "code": fact.code.value,
+                    "status": fact.status.value,
+                    "source": fact.source,
+                    "value": fact.value,
+                    "confidence": fact.confidence,
+                }
+                for output in outputs
+                for fact in output.facts
+            ],
             "输出要求": {
-                "winner": "胜方 agent 名称或一方描述",
-                "loser": "败方 agent 名称或一方描述",
-                "resolution": "一句中文裁决，说明为何这一方证据更强",
-                "adjustments": [{"agent": "被降权 agent 名称", "factor": "0.1-1.0 之间的保留系数"}],
-                "escalate": "true/false，是否仍需人工复核或下一轮再辩",
+                "status": "selected | insufficient | unknown",
+                "resolved_conflict_ids": ["只能从允许冲突ID中选择"],
+                "winning_fact_ids": ["只能从允许事实ID中选择"],
+                "requires_human_review": "boolean",
+                "rationale": "纯展示解释，不参与下游路由",
             },
         }
-        if round_num > 1 and prev_verdict:
-            payload["上一轮裁决"] = {
-                "winner": prev_verdict.get("winner"),
-                "resolution": prev_verdict.get("resolution"),
-                "escalate": prev_verdict.get("escalate"),
-                "提示": "上一轮标记 escalate=true 仍存疑，请基于当前（已降权）证据给出最终裁决；仍无法判定则 escalate=true。",
-            }
-        return payload
 
     @staticmethod
-    def _rebuttal_system_prompt(round_num: int = 1) -> str:
-        base = (
-            "你是农业多智能体系统中的 Critic（反驳裁判）。Debate 阶段发现了专家间的冲突，"
-            "你的任务是对冲突做一次结构化反驳裁决：综合症状、传感器读数与各专家证据，判定哪一方证据更强，"
-            "对较弱一方的置信度给出保留系数（0.1-1.0），并给出一句裁决理由。"
+    def _rebuttal_system_prompt() -> str:
+        return (
+            "你是 Agriculture Critic。只能从输入给出的允许冲突ID和允许事实ID中选择。"
+            "无法裁决时返回 insufficient 或 unknown，不得输出任何自由文本 ID、胜负方或动作。"
+            "只输出 JSON，字段严格为：status, resolved_conflict_ids, winning_fact_ids, "
+            "requires_human_review, rationale。"
         )
-        rule = (
-            "规则：必须基于现场证据裁决，不得凭空判断；证据不足时 escalate=true；"
-            "只对确实存在冲突的专家给 adjustments；factor 越小降权越多；"
-            "只输出 JSON，字段严格为：winner, loser, resolution, adjustments, escalate。"
-        )
-        if round_num > 1:
-            base = "【多轮反驳·第 %d 轮】" % round_num + base + "这是后续轮次，请基于上一轮结论与当前已降权的证据做最终裁定。"
-        return base + "\n" + rule
 
     @staticmethod
-    def _apply_verdict(
+    def _apply_constrained_output(
+        context: Any,
         outputs: list[Any],
-        verdict: dict[str, Any],
+        debate: Any,
+        output: ConstrainedCriticOutput,
+        *,
         model: str,
-        round_num: int,
-    ) -> tuple[list[Any], dict[str, Any]]:
-        adjustments = verdict.get("adjustments") or []
-        if not isinstance(adjustments, list):
-            adjustments = []
-        factor_by_agent: dict[str, float] = {}
-        for adj in adjustments:
-            if not isinstance(adj, dict):
-                continue
-            agent = str(adj.get("agent", "")).strip()
-            try:
-                factor = float(adj.get("factor", 1.0))
-            except (TypeError, ValueError):
-                factor = 1.0
-            factor = max(0.1, min(1.0, factor))
-            if agent:
-                factor_by_agent[agent] = factor
-
-        refined: list[Any] = []
-        down_weighted: list[dict[str, Any]] = []
-        for output in outputs:
-            factor = factor_by_agent.get(output.agent)
-            if factor is not None and factor < 1.0:
-                new_conf = max(0.1, round(float(output.confidence) * factor, 2))
-                down_weighted.append({"agent": output.agent, "from": float(output.confidence), "to": new_conf})
-                refined.append(
-                    replace(
-                        output,
-                        confidence=new_conf,
-                        warnings=list(output.warnings) + [f"Critic反驳(LLM·r{round_num})：{verdict.get('resolution', '')}"],
-                        evidence={**output.evidence, "rebuttal": {"down_weighted": True, "factor": factor, "round": round_num}},
-                    )
-                )
-            else:
-                refined.append(output)
-
+    ) -> tuple[list[Any], Any]:
+        subject = getattr(context, "greenhouse_id", None) if context else None
+        conflict_by_id = {
+            fact.fact_id: fact
+            for fact in debate.facts
+            if fact.code == FactCode.DEBATE_CONFLICT_DETECTED
+        }
+        facts = list(debate.facts)
+        selected = output.status == CandidateSelectionStatus.SELECTED
         critic = {
             "triggered": True,
             "mode": "llm",
+            "outcome": "success",
             "model": model,
-            "conflict_type": "llm_rebuttal",
-            "winner": str(verdict.get("winner", "")),
-            "loser": str(verdict.get("loser", "")),
-            "resolution": str(verdict.get("resolution", "")),
-            "down_weighted": down_weighted,
-            "escalate": bool(verdict.get("escalate", False)),
+            "status": output.status.value,
+            "resolved_conflict_ids": list(output.resolved_conflict_ids),
+            "winning_fact_ids": list(output.winning_fact_ids),
+            "requires_human_review": output.requires_human_review,
+            "resolution": output.rationale,
+            "escalate": not selected or output.requires_human_review,
         }
-        return refined, critic
+        if selected:
+            resolved_types = []
+            for conflict_id in output.resolved_conflict_ids:
+                conflict = conflict_by_id[conflict_id]
+                resolved_type = str(conflict.value)
+                resolved_types.append(resolved_type)
+                facts.append(
+                    StructuredFact(
+                        fact_id=(
+                            f"llm_critic:{subject or 'global'}:"
+                            f"{FactCode.DEBATE_CONFLICT_RESOLVED.value}:{resolved_type}"
+                        ),
+                        code=FactCode.DEBATE_CONFLICT_RESOLVED,
+                        source="llm_critic",
+                        subject=subject,
+                        status=FactStatus.CONFIRMED,
+                        value=resolved_type,
+                        confidence=1.0,
+                        evidence_refs=output.winning_fact_ids,
+                    )
+                )
+            critic["resolved_conflict_types"] = resolved_types
+        review_reasons = [] if selected else [f"critic_status:{output.status.value}"]
+        if output.requires_human_review:
+            review_reasons.append("critic_requested_human_review")
+        if review_reasons:
+            facts.append(
+                human_review_fact_for_validation_error(
+                    subject=subject,
+                    errors=tuple(review_reasons),
+                    source="llm_critic",
+                )
+            )
+        new_consensus = list(debate.consensus)
+        if output.rationale:
+            new_consensus.append(output.rationale)
+        return outputs, replace(
+            debate,
+            consensus=new_consensus,
+            critic=critic,
+            facts=facts,
+        )

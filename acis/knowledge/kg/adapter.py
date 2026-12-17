@@ -483,13 +483,18 @@ def _merge(memory: dict[str, Any], neo: dict[str, Any]) -> dict[str, Any]:
 
 
 def query_kg(crop: str = "", query: str = "", top_k: int = 3) -> dict[str, Any]:
-    """Build KG triples, reference rules and hard constraints for the Judge.
+    """Recall background knowledge for diagnosis, never action authorization.
 
     Prefers Neo4j + AgriKG when available; otherwise synthesizes from DISEASE_DB.
     The returned dict always carries a ``backend`` field (``neo4j`` | ``memory``
-    | ``fallback``) and a ``neo4j_connected`` flag for traceability.
+    | ``fallback``) and a ``neo4j_connected`` flag for traceability. Legacy
+    ``hard_constraints`` remain diagnostic consistency inputs only; executable
+    action policy comes exclusively from ``acis.knowledge.action_kb``.
     """
     memory = _memory_kg(crop, query, top_k)
+    memory["usage_scope"] = "retrieval_recall_only"
+    memory["hard_constraints_scope"] = "diagnostic_validation_only"
+    memory["action_policy_source"] = "acis.knowledge.action_kb"
     backend = _get_backend()
 
     if backend == "memory":

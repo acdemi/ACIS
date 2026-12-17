@@ -9,8 +9,9 @@
 - 记忆层：RAG、知识图谱、历史案例库
 - Debate & Judge：多专家交叉质询与最终裁决
 
-Agent 类定义已拆分到 `agents/` 和 `debate/` 各自文件，
-此处仅保留 orchestrator 核心编排逻辑。
+Agent 类定义已拆分到 `agents/` 和 `debate/` 各自文件。阶段语义与顺序统一由
+`acis/core/pipeline.py` 定义；本模块负责兼容入口、组件装配、结果持久化与
+Trace 投影。
 """
 
 from __future__ import annotations
@@ -39,10 +40,22 @@ from acis.agents.rag_memory_agent import RagMemoryAgent
 from acis.agents.sensor_agent import SensorAgent
 from acis.agents.vision_agent import VisionAgent
 from acis.agents.weather_agent import WeatherAgent
+from acis.core.pipeline import (
+    PipelineComponents,
+    PipelineState,
+    request_context_from_resolved,
+    resolve_context,
+    run_canonical_sequential,
+)
 from acis.core.types import AgentOutput as AgentOutput
 from acis.core.types import DebateResult as DebateResult
 from acis.core.types import DecisionOutput, RequestContext
 from acis.observability.trace import Trace, collect_pipeline_trace, export_trace_json
+from acis.policy.engine import PolicyEngine
+from acis.policy.models import (
+    PolicyDecision,
+    PolicyVerdict,
+)
 from acis.reasoning.debate.engine import DebateEngine
 from acis.reasoning.planner import ExecutionPlan, build_planner
 from acis.reasoning.tool_router import ToolRouter, ToolRoutingResult
@@ -73,54 +86,15 @@ def _print_safe(text: str) -> None:
     stream.flush()
 
 
-def _extract_greenhouse_id(query: str) -> str:
-    if any(keyword in query for keyword in ["温室B", "温室b", "黄瓜", "gh-b", "greenhouse_b"]):
-        return "gh-b"
-    return "gh-a"
-
-
-def _extract_crop(query: str) -> str:
-    if "玉米" in query or "maize" in query.lower() or "corn" in query.lower():
-        return "maize"
-    if "小麦" in query or "wheat" in query.lower():
-        return "wheat"
-    if "甜菜" in query:
-        return "sugar_beet"
-    if "棉花" in query:
-        return "cotton"
-    if "黄瓜" in query:
-        return "cucumber"
-    if "番茄" in query:
-        return "tomato"
-    return "unknown"
-
-
-def _extract_intent(query: str) -> str:
-    if any(keyword in query for keyword in ["浇水", "灌溉", "滴灌", "水肥"]):
-        return "irrigate"
-    if any(keyword in query for keyword in ["预警", "报警", "风险", "注意"]):
-        return "alert"
-    if any(keyword in query for keyword in ["状态", "监测", "数据", "当前"]):
-        return "monitor"
-    if any(keyword in query for keyword in [
-        "病", "斑", "霉", "虫", "枯", "异常", "诊断", "发黄", "症状",
-        "长势不好", "怎么回事", "植株不适",
-    ]):
-        return "diagnose"
-    return "consult"
-
-
 def build_context(query: str, image_path: str | None = None) -> RequestContext:
     if not isinstance(query, str) or not query.strip():
         raise ValueError("query must contain non-whitespace text")
     if len(query) > 4000:
         raise ValueError("query must be at most 4000 characters")
-    return RequestContext(
+    return request_context_from_resolved(
+        resolve_context(query),
         query=query,
-        greenhouse_id=_extract_greenhouse_id(query),
-        crop=_extract_crop(query),
         image_path=image_path,
-        intent=_extract_intent(query),
     )
 
 
@@ -285,21 +259,27 @@ def build_diagnosis_report(
     }
 
 
-def _execute_tool_requests(result: ToolRoutingResult | None) -> list[ToolExecutionResult] | None:
+def _execute_tool_requests(
+    policy_decision: PolicyDecision | None,
+) -> list[ToolExecutionResult] | None:
     """Optionally execute routed requests; ``None`` when the layer is unmounted.
 
     The executor is opt-in (``ACIS_ENABLE_TOOL_EXECUTOR``) and defaults to
     ``dry_run=True``, so a plain run keeps today's behaviour: no tool is
     invoked and the trace payload stays byte-identical.
     """
-    if result is None or not result.requests:
+    if (
+        policy_decision is None
+        or policy_decision.verdict != PolicyVerdict.ALLOW
+        or not policy_decision.approved_requests
+    ):
         return None
     from acis.reasoning.tool_router.executor import build_tool_executor
 
     executor = build_tool_executor()
     if executor is None:
         return None
-    return list(executor.execute_all(result.requests))
+    return executor.execute(policy_decision)
 
 
 class AgentOrchestrator:
@@ -324,7 +304,10 @@ class AgentOrchestrator:
         self.planner = build_planner()
         self.last_execution_plan: ExecutionPlan | None = None
         self.tool_router = ToolRouter() if self.planner is not None else None
+        self.policy_engine = PolicyEngine()
         self.last_tool_requests: ToolRoutingResult | None = None
+        self.last_policy_decision: PolicyDecision | None = None
+        self.last_pipeline_state: PipelineState | None = None
         self.last_tool_execution: list[ToolExecutionResult] | None = None
         self.last_trace: Trace | None = None
         self._compiled_graph = self._build_langgraph() if use_langgraph else None
@@ -335,15 +318,16 @@ class AgentOrchestrator:
         self.last_trace = None
         self.last_execution_plan = None
         self.last_tool_requests = None
+        self.last_policy_decision = None
+        self.last_pipeline_state = None
         self.last_tool_execution = None
-        decision = self._run_core(query, image_path)
+        state = self._run_pipeline(query, image_path)
+        decision = state.judge_result
+        if decision is None:
+            raise RuntimeError("canonical pipeline returned without a decision")
+        self._apply_pipeline_state(state)
         if not hasattr(decision, "status"):
             decision.status = "success"
-        if self.planner is not None:
-            self.last_execution_plan = self.planner.plan(decision)
-            if self.tool_router is not None:
-                self.last_tool_requests = self.tool_router.route(self.last_execution_plan)
-                self.last_tool_execution = _execute_tool_requests(self.last_tool_requests)
         if any(
             (output.execution or {}).get("status") in {"failed", "degraded"}
             for output in decision.traces
@@ -359,6 +343,98 @@ class AgentOrchestrator:
         )
         self._persist(decision, query, image_path, self.last_trace)
         return decision
+
+    def _pipeline_components(self) -> PipelineComponents:
+        return PipelineComponents(
+            perception=self._run_perception,
+            memory=self._run_memory,
+            experts=self._run_experts,
+            debate=self.debate_engine,
+            critic=self.critic_engine,
+            judge=self.judge_agent,
+            policy_engine=self.policy_engine,
+            planner=self.planner,
+        )
+
+    def _apply_pipeline_state(self, state: PipelineState) -> None:
+        self.last_pipeline_state = state
+        self.last_execution_plan = state.execution_plan
+        self.last_policy_decision = state.policy_decision
+        if self.planner is not None and state.policy_decision is not None:
+            self.last_tool_requests = ToolRoutingResult(
+                requests=[
+                    *state.policy_decision.approved_requests,
+                    *state.policy_decision.pending_proposals,
+                ]
+            )
+            self.last_tool_execution = _execute_tool_requests(state.policy_decision)
+        else:
+            self.last_tool_requests = None
+            self.last_tool_execution = None
+
+    def _run_perception(self, context: RequestContext) -> list[AgentOutput]:
+        return [
+            self._run_agent(self.vision_agent, context, layer="感知层"),
+            self._run_agent(self.sensor_agent, context, layer="感知层"),
+            self._run_agent(self.weather_agent, context, layer="感知层"),
+        ]
+
+    def _run_memory(self, context: RequestContext) -> list[AgentOutput]:
+        return [
+            self._run_agent(self.rag_agent, context, layer="记忆层"),
+            self._run_agent(self.knowledge_graph_agent, context, layer="记忆层"),
+            self._run_agent(self.case_memory_agent, context, layer="记忆层"),
+            self._run_agent(self.outcome_agent, context, layer="记忆层"),
+        ]
+
+    def _run_experts(
+        self,
+        context: RequestContext,
+        perception_outputs: list[AgentOutput],
+    ) -> list[AgentOutput]:
+        sensor_output = next(
+            output
+            for output in perception_outputs
+            if output.agent == "传感器Agent"
+        )
+        expert_outputs = [
+            self._run_agent(
+                self.pathology_agent,
+                context,
+                sensor_output,
+                layer="专家层",
+            ),
+            self._run_agent(self.meteorology_agent, context, layer="专家层"),
+            self._run_agent(
+                self.cultivation_agent,
+                context,
+                sensor_output,
+                layer="专家层",
+            ),
+        ]
+        if os.environ.get("AGRI_AI_EXTRA_EXPERTS", "1") not in {
+            "0",
+            "false",
+            "False",
+        }:
+            expert_outputs.append(
+                self._run_agent(
+                    self.economic_agent,
+                    context,
+                    expert_outputs[0],
+                    expert_outputs[2],
+                    layer="专家层",
+                )
+            )
+            expert_outputs.append(
+                self._run_agent(
+                    self.ecology_agent,
+                    context,
+                    expert_outputs,
+                    layer="专家层",
+                )
+            )
+        return expert_outputs
 
     def _run_agent(self, agent, *args, layer: str) -> AgentOutput:
         started = perf_counter()
@@ -440,35 +516,49 @@ class AgentOrchestrator:
             duration_ms=duration_ms,
         )
 
-    def _run_core(self, query: str, image_path: str | None = None) -> DecisionOutput:
+    def _run_pipeline(
+        self,
+        query: str,
+        image_path: str | None = None,
+    ) -> PipelineState:
+        initial = PipelineState(query=query, image_path=image_path)
         if self._compiled_graph is not None:
             try:
-                final_state = self._compiled_graph.invoke({"query": query, "image_path": image_path})
-                return final_state["decision"]
+                final_state = self._compiled_graph.invoke(
+                    {"query": query, "image_path": image_path}
+                )
+                return final_state["pipeline_state"]
             except Exception as exc:
                 from acis.utils.judge_runtime import redact_error_detail
 
                 fallback_detail = redact_error_detail(exc)
                 logger.warning(
-                    "LangGraph execution failed; falling back to rules: %s: %s",
+                    "LangGraph execution failed; falling back to canonical sequential pipeline: %s: %s",
                     type(exc).__name__,
                     fallback_detail,
                 )
-                fallback_decision = self.run_rules(query, image_path)
-                fallback_decision.status = "degraded"
-                fallback_decision.judge_analysis["orchestration_runtime"] = {
+                state = run_canonical_sequential(
+                    initial,
+                    self._pipeline_components(),
+                )
+                decision = state.judge_result
+                if decision is None:
+                    raise RuntimeError("fallback pipeline returned without a decision")
+                decision.status = "degraded"
+                decision.judge_analysis["orchestration_runtime"] = {
                     "status": "degraded",
                     "mode": "rules_fallback",
                     "fallback_reason_code": "langgraph_execution_failed",
                     "error_type": type(exc).__name__,
                     "fallback_detail": fallback_detail,
                 }
-                fallback_decision.debate.missing_evidence.append(
+                decision.debate.missing_evidence.append(
                     f"LangGraph 主图执行失败，已回退规则编排：{type(exc).__name__}: {fallback_detail}"
                 )
-                return fallback_decision
+                state.trace.append("fallback:canonical_sequential")
+                return state
 
-        return self.run_rules(query, image_path)
+        return run_canonical_sequential(initial, self._pipeline_components())
 
     def _persist(
         self,
@@ -498,36 +588,15 @@ class AgentOrchestrator:
             )
 
     def run_rules(self, query: str, image_path: str | None = None) -> DecisionOutput:
-        context = build_context(query, image_path)
-
-        perception_outputs = [
-            self._run_agent(self.vision_agent, context, layer="感知层"),
-            self._run_agent(self.sensor_agent, context, layer="感知层"),
-            self._run_agent(self.weather_agent, context, layer="感知层"),
-        ]
-        sensor_output = next(output for output in perception_outputs if output.agent == "传感器Agent")
-
-        memory_outputs = [
-            self._run_agent(self.rag_agent, context, layer="记忆层"),
-            self._run_agent(self.knowledge_graph_agent, context, layer="记忆层"),
-            self._run_agent(self.case_memory_agent, context, layer="记忆层"),
-            self._run_agent(self.outcome_agent, context, layer="记忆层"),
-        ]
-
-        expert_outputs = [
-            self._run_agent(self.pathology_agent, context, sensor_output, layer="专家层"),
-            self._run_agent(self.meteorology_agent, context, layer="专家层"),
-            self._run_agent(self.cultivation_agent, context, sensor_output, layer="专家层"),
-        ]
-        # ACIS 2.0: 经济 & 生态 Agent 依据技术专家意见做成本/生态评估（可降级）
-        if os.environ.get("AGRI_AI_EXTRA_EXPERTS", "1") not in {"0", "false", "False"}:
-            expert_outputs.append(self._run_agent(self.economic_agent, context, expert_outputs[0], expert_outputs[2], layer="专家层"))
-            expert_outputs.append(self._run_agent(self.ecology_agent, context, expert_outputs, layer="专家层"))
-
-        outputs = perception_outputs + memory_outputs + expert_outputs
-        debate = self.debate_engine.run(outputs, context)
-        outputs, debate = self.critic_engine.run(context, outputs, debate)
-        return self.judge_agent.run(context, outputs, debate)
+        state = run_canonical_sequential(
+            PipelineState(query=query, image_path=image_path),
+            self._pipeline_components(),
+        )
+        decision = state.judge_result
+        if decision is None:
+            raise RuntimeError("canonical sequential pipeline returned without a decision")
+        self._apply_pipeline_state(state)
+        return decision
 
     def _build_langgraph(self):
         try:

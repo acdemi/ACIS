@@ -1,0 +1,118 @@
+schema_version: "1.0.0"
+rules:
+  - rule_id: kb-irrigation-deficit-allow
+    version: "1.0.0"
+    source: "ACIS internal controlled-action baseline; agronomist review pending"
+    target_action: irrigation
+    effect: allow
+    required_facts:
+      - soil.moisture_low
+    contraindication_facts: []
+    approval_triggers: []
+    forbidden_crops: []
+    forbidden_stages: []
+    reason: "已确认土壤缺水事实后，灌溉候选可进入后续策略校验。"
+
+  - rule_id: kb-irrigation-conflict-review
+    version: "1.0.0"
+    source: "ACIS internal controlled-action baseline; agronomist review pending"
+    target_action: irrigation
+    effect: require_approval
+    required_facts: []
+    contraindication_facts: []
+    approval_triggers:
+      - debate.conflict_detected
+    forbidden_crops: []
+    forbidden_stages: []
+    reason: "存在未归一化冲突时，灌溉必须进入人工审批。"
+
+  - rule_id: kb-irrigation-sensor-anomaly-review
+    version: "1.0.0"
+    source: "ACIS internal controlled-action baseline; agronomist review pending"
+    target_action: irrigation
+    effect: require_approval
+    required_facts: []
+    contraindication_facts: []
+    approval_triggers:
+      - sensor.anomaly
+    forbidden_crops: []
+    forbidden_stages: []
+    reason: "传感器异常会削弱缺水判断可信度，灌溉必须人工确认。"
+
+  - rule_id: kb-spray-ecology-block
+    version: "1.0.0"
+    source: "Existing ACIS ecology restriction fact contract"
+    target_action: spray
+    effect: block
+    required_facts: []
+    contraindication_facts:
+      - ecology.spray_restricted
+    approval_triggers: []
+    forbidden_crops: []
+    forbidden_stages: []
+    reason: "生态约束已明确限制当前化学防治方案。"
+
+  - rule_id: kb-spray-human-review-approval
+    version: "1.0.0"
+    source: "ACIS internal controlled-action baseline; agronomist review pending"
+    target_action: spray
+    effect: require_approval
+    required_facts: []
+    contraindication_facts: []
+    approval_triggers:
+      - decision.human_review_required
+    forbidden_crops: []
+    forbidden_stages: []
+    reason: "裁决已要求人工复核，施药建议不得自动批准。"
+
+  - rule_id: kb-spray-kg-constraint-approval
+    version: "1.0.0"
+    source: "Existing ACIS diagnostic KG hard-constraint contract"
+    target_action: spray
+    effect: require_approval
+    required_facts: []
+    contraindication_facts: []
+    approval_triggers:
+      - kg.constraint_triggered
+    forbidden_crops: []
+    forbidden_stages: []
+    reason: "诊断与环境硬约束冲突时，施药建议必须人工确认。"
+
+  - rule_id: kb-spray-pathology-gap-approval
+    version: "1.0.0"
+    source: "Existing ACIS pathology sufficiency contract"
+    target_action: spray
+    effect: require_approval
+    required_facts: []
+    contraindication_facts: []
+    approval_triggers:
+      - pathology.evidence_insufficient
+    forbidden_crops: []
+    forbidden_stages: []
+    reason: "病理证据不足时，施药建议必须人工确认。"
+
+  - rule_id: kb-sensor-check-anomaly-allow
+    version: "1.0.0"
+    source: "Existing ACIS sensor anomaly fact contract"
+    target_action: sensor_check
+    effect: allow
+    required_facts:
+      - sensor.anomaly
+    contraindication_facts: []
+    approval_triggers: []
+    forbidden_crops: []
+    forbidden_stages: []
+    reason: "传感器异常事实支持下，可进入只读复测流程。"
+
+  - rule_id: kb-sample-collection-vision-gap-allow
+    version: "1.0.0"
+    source: "Existing ACIS vision evidence-gap fact contract"
+    target_action: sample_collection
+    effect: allow
+    required_facts:
+      - vision.evidence_missing
+    contraindication_facts: []
+    approval_triggers: []
+    forbidden_crops: []
+    forbidden_stages: []
+    reason: "视觉证据缺失时，可进入只读采样流程。"

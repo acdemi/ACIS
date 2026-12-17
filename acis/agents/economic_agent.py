@@ -6,7 +6,14 @@ LLM Agent 的规则化离线实现：System Prompt 内置价格常量表，输�
 """
 from __future__ import annotations
 
-from acis.core.types import AgentOutput, RequestContext
+from acis.core.types import (
+    AgentOutput,
+    FactCode,
+    FactSeverity,
+    FactStatus,
+    RequestContext,
+    StructuredFact,
+)
 
 # ---- 价格常量表 ----
 PRICE_TABLE = {
@@ -54,6 +61,21 @@ class EconomicAgent:
             "alternative": "全面化学预防" if disease_diagnosed else "加大施肥促产",
             "rejection_reason": "全面化学预防会显著推高成本且增加抗药性风险，经济性劣于精准防治" if disease_diagnosed else "无病害确诊时盲目追肥增产边际效益低且可能引发肥害，经济性不及稳产管理",
         }
+        facts = []
+        if economic_conflict:
+            facts.append(
+                StructuredFact(
+                    fact_id=f"economy:{context.greenhouse_id}:{FactCode.ECONOMY_COST_HIGH.value}",
+                    code=FactCode.ECONOMY_COST_HIGH,
+                    source="economic_agent",
+                    subject=context.greenhouse_id,
+                    status=FactStatus.ABNORMAL,
+                    severity=FactSeverity.WARNING,
+                    value=round(cost_ratio, 3),
+                    threshold_result="above",
+                    confidence=confidence,
+                )
+            )
         return AgentOutput(
             layer="专家层", agent=self.name, claim=claim, confidence=confidence,
             evidence={"price_table": PRICE_TABLE, "gross_revenue": gross, "treatment_cost": treat_cost,
@@ -61,6 +83,7 @@ class EconomicAgent:
                       "economic_conflict": economic_conflict},
             warnings=[f"防治成本占比{cost_ratio:.0%}偏高，注意投入产出比"] if economic_conflict else [],
             recommendations=recs, counterfactual=counterfactual,
+            facts=facts,
         )
 
     @staticmethod
